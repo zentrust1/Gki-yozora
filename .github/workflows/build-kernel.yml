@@ -34,6 +34,14 @@ on:
         description: "Optimasi jaringan (BBR + fq + CAKE)"
         type: boolean
         default: true
+      hz_300:
+        description: "Timer 300 Hz (bawaan 250 Hz)"
+        type: boolean
+        default: true
+      container:
+        description: "Dukungan container (Droidspaces/Ubuntu): namespace, IPC, macvlan, NAT66, dll"
+        type: boolean
+        default: true
       kernel_suffix:
         description: "Suffix versi kernel (tampil di uname -r)"
         default: "-Yozora-KernelSU-Next"
@@ -143,6 +151,53 @@ jobs:
           echo "KVER=$(make -s kernelversion)" >> "$GITHUB_ENV"
           echo 'CONFIG_LOCALVERSION="${{ inputs.kernel_suffix }}"' >> arch/arm64/configs/${DEFCONFIG}
           echo '# CONFIG_LOCALVERSION_AUTO is not set' >> arch/arm64/configs/${DEFCONFIG}
+
+      - name: Timer 300 Hz
+        if: ${{ inputs.hz_300 }}
+        working-directory: kernel
+        run: |
+          echo "# CONFIG_HZ_250 is not set" >> arch/arm64/configs/${DEFCONFIG}
+          echo "CONFIG_HZ_300=y" >> arch/arm64/configs/${DEFCONFIG}
+
+      - name: Dukungan container
+        if: ${{ inputs.container }}
+        working-directory: kernel
+        run: |
+          cat >> arch/arm64/configs/${DEFCONFIG} <<'EOF'
+          CONFIG_NAMESPACES=y
+          CONFIG_UTS_NS=y
+          CONFIG_IPC_NS=y
+          CONFIG_PID_NS=y
+          CONFIG_NET_NS=y
+          CONFIG_USER_NS=y
+          CONFIG_SYSVIPC=y
+          CONFIG_POSIX_MQUEUE=y
+          CONFIG_FHANDLE=y
+          CONFIG_DEVTMPFS=y
+          CONFIG_TMPFS_POSIX_ACL=y
+          CONFIG_TMPFS_XATTR=y
+          CONFIG_CGROUP_DEVICE=y
+          CONFIG_CGROUP_PIDS=y
+          CONFIG_CGROUP_FREEZER=y
+          CONFIG_OVERLAY_FS=y
+          CONFIG_VETH=y
+          CONFIG_BRIDGE=y
+          CONFIG_MACVLAN=y
+          CONFIG_NF_CONNTRACK=y
+          CONFIG_NF_NAT=y
+          CONFIG_IP6_NF_IPTABLES=y
+          CONFIG_IP6_NF_NAT=y
+          CONFIG_IP6_NF_TARGET_MASQUERADE=y
+          CONFIG_IP_NF_TARGET_MASQUERADE=y
+          CONFIG_NETFILTER_XT_TARGET_MASQUERADE=y
+          CONFIG_NETFILTER_XT_MATCH_ADDRTYPE=y
+          CONFIG_NETFILTER_XT_MATCH_CONNTRACK=y
+          CONFIG_NETFILTER_XT_MATCH_STATE=y
+          CONFIG_NETFILTER_XT_MATCH_MULTIPORT=y
+          CONFIG_NETFILTER_XT_MATCH_RECENT=y
+          CONFIG_NETFILTER_XT_MATCH_LIMIT=y
+          CONFIG_NETFILTER_XT_MATCH_COMMENT=y
+          EOF
 
       - name: Optimasi jaringan
         if: ${{ inputs.net_tweaks }}
