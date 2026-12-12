@@ -1,0 +1,121 @@
+name: Tes boot kernel (QEMU)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag release yang dites (kosongkan = rilis terbaru)"
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  qemu-boot:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - name: Unduh zip kernel dari release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p t && cd t
+          if [ -n "${{ inputs.tag }}" ]; then
+            gh release download "${{ inputs.tag }}" -R "${{ github.repository }}" -p '*.zip'
+          else
+            gh release download -R "${{ github.repository }}" -p '*.zip'
+          fi
+          ls -lh
+          unzip -o ./*.zip Image
+          ls -lh Image
+          strings Image | grep -m1 "Linux version" || true
+
+      - name: Pasang alat
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-arm gcc-aarch64-linux-gnu libc6-dev-arm64-cross cpio gzip
+
+      - name: Buat initramfs kecil
+        working-directory: t
+        run: |
+          cat > init.c <<'EOF'
+          #include <stdio.h>
+          #include <string.h>
+          #include <unistd.h>
+          #include <fcntl.h>
+          #include <sys/mount.h>
+          #include <sys/utsname.h>
+          #include <sys/reboot.h>
+          #include <linux/reboot.h>
+
+          static void show(const char *label, const char *path) {
+              char buf[512] = {0};
+              int fd = open(path, O_RDONLY);
+              if (fd < 0) { printf("[TES] %s: TIDAK ADA (%s)\n", label, path); return; }
+              ssize_t n = read(fd, buf, sizeof(buf) - 1);
+              close(fd);
+              if (n > 0 && buf[n-1] == '\n') buf[n-1] = 0;
+              printf("[TES] %s: %s\n", label, buf);
+          }
+          static void exists(const char *label, const char *path) {
+              printf("[TES] %s: %s\n", label, access(path, F_OK) == 0 ? "ADA" : "TIDAK ADA");
+          }
+          int main(void) {
+              struct utsname u;
+              mount("proc", "/proc", "proc", 0, NULL);
+              mount("sysfs", "/sys", "sysfs", 0, NULL);
+              mount("devtmpfs", "/dev", "devtmpfs", 0, NULL);
+              uname(&u);
+              printf("[TES] BOOT_OK\n");
+              printf("[TES] uname: %s %s\n", u.release, u.machine);
+              show("tcp default", "/proc/sys/net/ipv4/tcp_congestion_control");
+              show("tcp tersedia", "/proc/sys/net/ipv4/tcp_available_congestion_control");
+              show("qdisc default", "/proc/sys/net/core/default_qdisc");
+              exists("oplus sched_assist", "/proc/oplus_scheduler/sched_assist");
+              exists("ntsync", "/dev/ntsync");
+              exists("kernelsu (ksu)", "/sys/module/kernelsu");
+              exists("cgroup pid ns", "/proc/self/ns/pid");
+              exists("user ns", "/proc/self/ns/user");
+              exists("sysvipc", "/proc/sysvipc");
+              printf("[TES] SELESAI\n");
+              fflush(stdout);
+              sync();
+              reboot(LINUX_REBOOT_CMD_POWER_OFF);
+              return 0;
+          }
+          EOF
+          aarch64-linux-gnu-gcc -static -O2 init.c -o init
+          mkdir -p rd && cp init rd/init
+          (cd rd && echo init | cpio -o -H newc | gzip > ../initrd.gz)
+          ls -lh initrd.gz
+
+      - name: Boot di QEMU
+        working-directory: t
+        run: |
+          set +e
+          timeout 600 qemu-system-aarch64 -M virt,gic-version=3 -cpu max -m 1024 -smp 2 \
+            -nographic -no-reboot -kernel Image -initrd initrd.gz \
+            -append "console=ttyAMA0 earlycon rdinit=/init panic=-1" 2>&1 | tee qemu.log
+          echo "qemu exit: ${PIPESTATUS[0]}"
+
+      - name: Ringkasan hasil
+        working-directory: t
+        run: |
+          echo "## Hasil tes boot QEMU" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          grep '^\[TES\]' qemu.log >> "$GITHUB_STEP_SUMMARY" || echo "tidak ada output tes" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          grep '^\[TES\]' qemu.log || true
+          if ! grep -q '\[TES\] BOOT_OK' qemu.log; then
+            echo "::error::Kernel tidak berhasil boot sampai userspace"
+            echo "--- 40 baris terakhir log ---"
+            tail -40 qemu.log
+            exit 1
+          fi
+
+      - name: Simpan log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-log
+          path: t/qemu.log
