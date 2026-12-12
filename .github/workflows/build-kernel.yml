@@ -28,6 +28,11 @@ on:
         description: "Aktifkan SUSFS (modul bawaan KernelSU Next, dimuat oleh manager)"
         type: boolean
         default: false
+      toolchain:
+        description: "Compiler: aosp12 = clang AOSP r416183b (sama seperti build GKI resmi, wajib untuk CFI), clang15 = apt (tanpa CFI)"
+        type: choice
+        options: [aosp12, clang15]
+        default: aosp12
       lto:
         description: "Mode LTO"
         type: choice
@@ -104,6 +109,27 @@ jobs:
             clang-${LLVM_VER} lld-${LLVM_VER} llvm-${LLVM_VER}
           sudo update-alternatives --install /usr/bin/clang clang /usr/bin/clang-${LLVM_VER} 100
 
+      - name: Siapkan toolchain
+        run: |
+          TC_SFX="-${LLVM_VER}"
+          if [ "${{ inputs.toolchain }}" = "aosp12" ]; then
+            mkdir -p "$HOME/aosp-clang"
+            ok=0
+            for ref in android12-release master-kernel-build-2021 master-kernel-build-2022 master; do
+              url="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/${ref}/clang-r416183b.tar.gz"
+              echo "Coba: $url"
+              if curl -fsSL --retry 3 "$url" -o /tmp/clang.tgz && tar -xzf /tmp/clang.tgz -C "$HOME/aosp-clang" && [ -x "$HOME/aosp-clang/bin/clang" ]; then ok=1; break; fi
+            done
+            if [ "$ok" != "1" ]; then
+              echo "::error::Gagal mengunduh clang AOSP r416183b"
+              exit 1
+            fi
+            "$HOME/aosp-clang/bin/clang" --version | head -1
+            echo "$HOME/aosp-clang/bin" >> "$GITHUB_PATH"
+            TC_SFX=""
+          fi
+          echo "TC_SFX=${TC_SFX}" >> "$GITHUB_ENV"
+
       - name: Siapkan source kernel
         run: |
           cp src/patches/oplus-crown.patch /tmp/oplus-crown.patch
@@ -176,8 +202,8 @@ jobs:
           # CFI & Shadow Call Stack tetap aktif (bawaan gki_defconfig): modul vendor
           # dikompilasi dengan SCS, jadi mematikannya membuat HP bootloop.
           # CFI butuh LTO, jadi hanya dimatikan bila LTO=none (SCS tetap aktif).
-          if [ "${{ inputs.lto }}" = "none" ]; then
-            echo "::warning::LTO=none -> CFI dimatikan (hanya untuk tes, bisa bootloop)"
+          if [ "${{ inputs.lto }}" = "none" ] || [ "${{ inputs.toolchain }}" = "clang15" ]; then
+            echo "::warning::LTO=none atau clang15 -> CFI dimatikan (hanya untuk tes, bisa bootloop)"
             echo "# CONFIG_CFI_CLANG is not set" >> arch/arm64/configs/${DEFCONFIG}
           fi
 
@@ -338,10 +364,10 @@ jobs:
         working-directory: kernel
         run: |
           export PATH="/usr/lib/ccache:$PATH"
-          MAKE_ARGS="ARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang-${LLVM_VER} \
-            LD=ld.lld-${LLVM_VER} AR=llvm-ar-${LLVM_VER} NM=llvm-nm-${LLVM_VER} \
-            OBJCOPY=llvm-objcopy-${LLVM_VER} OBJDUMP=llvm-objdump-${LLVM_VER} \
-            STRIP=llvm-strip-${LLVM_VER} CROSS_COMPILE=aarch64-linux-gnu- \
+          MAKE_ARGS="ARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang${TC_SFX} \
+            LD=ld.lld${TC_SFX} AR=llvm-ar${TC_SFX} NM=llvm-nm${TC_SFX} \
+            OBJCOPY=llvm-objcopy${TC_SFX} OBJDUMP=llvm-objdump${TC_SFX} \
+            STRIP=llvm-strip${TC_SFX} CROSS_COMPILE=aarch64-linux-gnu- \
             CROSS_COMPILE_COMPAT=arm-linux-gnueabi- O=out"
           sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
           make $MAKE_ARGS ${DEFCONFIG}
@@ -406,7 +432,7 @@ jobs:
             echo "### Isi build"
             echo "- Kernel: ${{ env.KVER }}${{ inputs.kernel_suffix }} (android12-5.10, arm64)"
             echo "- Source: ${{ inputs.kernel_repo || github.repository }} @ $(git -C kernel rev-parse --short HEAD)"
-            echo "- Compiler: $(clang-${LLVM_VER} --version | head -1)"
+            echo "- Compiler: $(clang${TC_SFX} --version | head -1)"
             echo "- LTO: ${{ inputs.lto }}"
             echo "- I/O scheduler: ${{ inputs.io_scheduler }}"
             echo "- Oplus Sched Assist: ${{ inputs.sched_assist }}"
