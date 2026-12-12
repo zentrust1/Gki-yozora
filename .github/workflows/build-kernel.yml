@@ -17,6 +17,10 @@ on:
         description: "Naik ke 5.10.276 (patch inkremental kernel.org, eksperimental)"
         type: boolean
         default: false
+      sched_assist:
+        description: "Aktifkan Oplus Sched Assist (untuk ROM ColorOS/port Oplus)"
+        type: boolean
+        default: true
       kernelsu:
         description: "Tambahkan KernelSU Next"
         type: boolean
@@ -107,6 +111,16 @@ jobs:
           CONFIG_KPROBES=y
           CONFIG_KPROBE_EVENTS=y
           EOF
+
+      - name: Atur Oplus Sched Assist
+        working-directory: kernel
+        run: |
+          sed -i '/CONFIG_OPLUS_SCHED_ASSIST/d' arch/arm64/configs/${DEFCONFIG}
+          if [ "${{ inputs.sched_assist }}" = "true" ]; then
+            echo "CONFIG_OPLUS_SCHED_ASSIST=y" >> arch/arm64/configs/${DEFCONFIG}
+          else
+            echo "# CONFIG_OPLUS_SCHED_ASSIST is not set" >> arch/arm64/configs/${DEFCONFIG}
+          fi
 
       - name: Atur LTO
         working-directory: kernel
