@@ -25,7 +25,7 @@ on:
         description: "Tag KernelSU Next yang dipakai"
         default: "v3.4.2"
       susfs:
-        description: "sufs aktif"
+        description: "Aktifkan SUSFS"
         type: boolean
         default: false
       lto:
@@ -124,13 +124,7 @@ jobs:
           git apply -p1 /tmp/oplus-crown.patch
           echo "Patch Oplus diterapkan"
 
-      - name: Validasi SusFS
-        if: ${{ inputs.susfs }}
-        run: |
-          "
-          exit 1
-
-      - name: Tambahkan KernelSU Next
+      - name: Tambahkan KernelSU Next & SUSFS
         if: ${{ inputs.kernelsu }}
         working-directory: kernel
         run: |
@@ -138,11 +132,47 @@ jobs:
             "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/${{ inputs.kernelsu_tag }}/kernel/setup.sh" |
             bash -s "${{ inputs.kernelsu_tag }}"
           git -C KernelSU-Next describe --tags || true
+
           cat >> arch/arm64/configs/${DEFCONFIG} <<'EOF'
           CONFIG_KSU=y
           CONFIG_KPROBES=y
           CONFIG_KPROBE_EVENTS=y
           EOF
+
+          if [ "${{ inputs.susfs }}" = "true" ]; then
+            git clone --depth 1 -b gki-android12-5.10 https://gitlab.com/simonpunk/susfs4ksu.git ../susfs4ksu
+
+            cp -r ../susfs4ksu/kernel_patches/fs/* fs/
+            cp -r ../susfs4ksu/kernel_patches/include/linux/* include/linux/
+
+            SUSFS_PATCH=$(ls ../susfs4ksu/kernel_patches/50_add_susfs_in_*.patch | head -n 1)
+            cp "$SUSFS_PATCH" .
+            patch -p1 --dry-run < "$(basename "$SUSFS_PATCH")"
+            patch -p1 < "$(basename "$SUSFS_PATCH")"
+
+            KSU_DIR="KernelSU-Next"
+            [ -d "KernelSU" ] && KSU_DIR="KernelSU"
+            KSU_PATCH=$(ls ../susfs4ksu/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch 2>/dev/null || true)
+            if [ -n "$KSU_PATCH" ]; then
+              cp "$KSU_PATCH" "$KSU_DIR/"
+              (cd "$KSU_DIR" && patch -p1 --dry-run < "$(basename "$KSU_PATCH")")
+              (cd "$KSU_DIR" && patch -p1 < "$(basename "$KSU_PATCH")")
+            fi
+
+            find . -name "*.rej" -print -exec false {} +
+
+            cat >> arch/arm64/configs/${DEFCONFIG} <<'EOF'
+          CONFIG_KSU_SUSFS=y
+          CONFIG_KSU_SUSFS_SUS_PATH=y
+          CONFIG_KSU_SUSFS_SUS_MOUNT=y
+          CONFIG_KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT=y
+          CONFIG_KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT=y
+          CONFIG_KSU_SUSFS_SUS_KSTAT=y
+          CONFIG_KSU_SUSFS_TRY_UMOUNT=y
+          CONFIG_KSU_SUSFS_SPOOF_UNAME=y
+          CONFIG_KSU_SUSFS_ENABLE_LOG=y
+          EOF
+          fi
 
       - name: Atur Oplus Sched Assist
         working-directory: kernel
