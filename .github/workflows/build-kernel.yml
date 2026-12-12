@@ -16,7 +16,7 @@ on:
       bump_276:
         description: "Naik ke 5.10.276 (patch inkremental kernel.org, eksperimental)"
         type: boolean
-        default: false
+        default: true
       sched_assist:
         description: "Aktifkan Oplus Sched Assist (untuk ROM ColorOS/port Oplus)"
         type: boolean
@@ -53,7 +53,7 @@ on:
       ntsync:
         description: "NTSync untuk sinkronisasi kompatibel Windows"
         type: boolean
-        default: false
+        default: true
       net_tweaks:
         description: "Optimasi jaringan (BBR + fq + CAKE)"
         type: boolean
@@ -135,6 +135,7 @@ jobs:
           curl -fsSL https://cdn.kernel.org/pub/linux/kernel/v5.x/incr/patch-5.10.275-276.xz | xz -dc > /tmp/276.patch
           git apply --check -p1 /tmp/276.patch
           git apply -p1 /tmp/276.patch
+          echo "Sublevel dinaikkan ke 5.10.276"
           make -s kernelversion
 
       - name: Tambahkan KernelSU Next
