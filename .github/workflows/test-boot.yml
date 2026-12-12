@@ -94,7 +94,7 @@ jobs:
         run: |
           set +e
           timeout 600 qemu-system-aarch64 -M virt,gic-version=3 -cpu max -m 1024 -smp 2 \
-            -nographic -no-reboot -kernel Image -initrd initrd.gz \
+            -nographic -no-reboot -nic none -kernel Image -initrd initrd.gz \
             -append "console=ttyAMA0 earlycon rdinit=/init panic=-1" 2>&1 | tee qemu.log
           echo "qemu exit: ${PIPESTATUS[0]}"
 
