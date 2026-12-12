@@ -196,6 +196,11 @@ jobs:
           gh release download "$KSU_TAG" -R KernelSU-Next/KernelSU-Next -p '*.apk' -D manager \
             || gh release download -R KernelSU-Next/KernelSU-Next -p '*.apk' -D manager
           ls -lh manager
+          if ls manager | grep -qi spoof; then
+            echo "APK manager spoofed ditemukan"
+          else
+            echo "::warning::Tidak ada APK bernama 'spoof' di rilis KernelSU Next $KSU_TAG; cek daftar APK di atas"
+          fi
 
       - name: Buat changelog
         env:
