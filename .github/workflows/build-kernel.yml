@@ -22,6 +22,9 @@ on:
         description: "Optimasi jaringan (BBR + fq + CAKE)"
         type: boolean
         default: true
+      kernel_suffix:
+        description: "Suffix versi kernel (tampil di uname -r)"
+        default: "-Yozora-KernelSU-Next"
       kernel_name:
         description: "Nama untuk zip hasil"
         default: "GKI-5.10"
@@ -77,6 +80,12 @@ jobs:
             full) echo "CONFIG_LTO_CLANG_FULL=y" >> arch/arm64/configs/${DEFCONFIG} ;;
             none) echo "CONFIG_LTO_NONE=y"        >> arch/arm64/configs/${DEFCONFIG} ;;
           esac
+
+      - name: Atur nama versi kernel
+        working-directory: kernel
+        run: |
+          echo 'CONFIG_LOCALVERSION="${{ inputs.kernel_suffix }}"' >> arch/arm64/configs/${DEFCONFIG}
+          echo '# CONFIG_LOCALVERSION_AUTO is not set' >> arch/arm64/configs/${DEFCONFIG}
 
       - name: Optimasi jaringan
         if: ${{ inputs.net_tweaks }}
