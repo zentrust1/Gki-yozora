@@ -85,8 +85,8 @@ jobs:
           }
           EOF
           aarch64-linux-gnu-gcc -static -O2 init.c -o init
-          mkdir -p rd && cp init rd/init
-          (cd rd && echo init | cpio -o -H newc | gzip > ../initrd.gz)
+          mkdir -p rd/proc rd/sys rd/dev && cp init rd/init
+          (cd rd && find . | cpio -o -H newc | gzip > ../initrd.gz)
           ls -lh initrd.gz
 
       - name: Boot di QEMU
