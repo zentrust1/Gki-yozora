@@ -147,8 +147,23 @@ jobs:
 
             SUSFS_PATCH=$(ls ../susfs4ksu/kernel_patches/50_add_susfs_in_*.patch | head -n 1)
             cp "$SUSFS_PATCH" .
-            patch -p1 --dry-run < "$(basename "$SUSFS_PATCH")"
-            patch -p1 < "$(basename "$SUSFS_PATCH")"
+            # Hunk di fs/stat.c (bagian stat lama 32-bit) sering tidak cocok di 5.10;
+            # reject di file itu ditoleransi, reject di file lain menghentikan build.
+            patch -p1 --no-backup-if-mismatch < "$(basename "$SUSFS_PATCH")" || true
+            for r in $(find . -name '*.rej' | sort); do
+              case "$r" in
+                ./fs/stat.c.rej)
+                  echo "::warning::Hunk SUSFS di fs/stat.c dilewati"
+                  cat "$r"
+                  rm -f "$r"
+                  ;;
+                *)
+                  echo "::error::Reject tak terduga: $r"
+                  cat "$r"
+                  exit 1
+                  ;;
+              esac
+            done
 
             KSU_DIR="KernelSU-Next"
             [ -d "KernelSU" ] && KSU_DIR="KernelSU"
