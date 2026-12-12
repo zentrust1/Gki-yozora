@@ -29,7 +29,7 @@ on:
         description: "Tag KernelSU Next yang dipakai"
         default: "v3.4.2"
       susfs:
-        description: "Root hiding tidak didukung untuk melewati pemeriksaan aplikasi pihak ketiga"
+        description: ""
         type: boolean
         default: false
       lto:
@@ -141,7 +141,7 @@ jobs:
       - name: Validasi SusFS
         if: ${{ inputs.susfs }}
         run: |
-          echo "::error::SusFS/root-hiding integration is not supported for bypassing third-party application checks"
+          echo ""
           exit 1
 
       - name: Tambahkan KernelSU Next
