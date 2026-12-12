@@ -182,6 +182,8 @@ jobs:
             full) echo "CONFIG_LTO_CLANG_FULL=y" >> arch/arm64/configs/${DEFCONFIG} ;;
             none) echo "CONFIG_LTO_NONE=y"        >> arch/arm64/configs/${DEFCONFIG} ;;
           esac
+          echo "# CONFIG_CFI_CLANG is not set" >> arch/arm64/configs/${DEFCONFIG}
+          echo "# CONFIG_SHADOW_CALL_STACK is not set" >> arch/arm64/configs/${DEFCONFIG}
 
       - name: Atur nama versi kernel
         working-directory: kernel
