@@ -133,6 +133,7 @@ jobs:
       - name: Siapkan source kernel
         run: |
           cp src/patches/oplus-crown.patch /tmp/oplus-crown.patch
+          cp -a src/.github/anykernel /tmp/anykernel-tpl
           if [ -z "${{ inputs.kernel_repo }}" ]; then
             mv src kernel
           else
@@ -384,13 +385,10 @@ jobs:
 
       - name: Bungkus dengan AnyKernel3
         run: |
-          git clone --depth 1 https://github.com/osm0sis/AnyKernel3 ak3
-          rm -rf ak3/.git ak3/README.md
+          cp -a /tmp/anykernel-tpl ak3
           cp kernel/out/arch/arm64/boot/Image ak3/Image
-          sed -i 's/^kernel.string=.*/kernel.string=${{ inputs.kernel_name }} ${{ env.KVER }}/' ak3/anykernel.sh
-          sed -i 's/^do.devicecheck=.*/do.devicecheck=0/' ak3/anykernel.sh
-          sed -i 's/^BLOCK=.*/BLOCK=boot;/' ak3/anykernel.sh
-          sed -i 's/^IS_SLOT_DEVICE=.*/IS_SLOT_DEVICE=auto;/' ak3/anykernel.sh
+          sed -i 's/@KERNEL_STRING@/${{ inputs.kernel_name }} ${{ env.KVER }}/' ak3/anykernel.sh
+          chmod +x ak3/anykernel.sh ak3/tools/*
           cd ak3 && zip -r9 "../${{ inputs.kernel_name }}-${{ env.KVER }}.zip" . -x '.git*'
 
       - name: Unduh manager KernelSU Next
