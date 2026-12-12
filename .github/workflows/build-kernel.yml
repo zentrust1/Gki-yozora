@@ -29,7 +29,7 @@ on:
         description: "Tag KernelSU Next yang dipakai"
         default: "v3.4.2"
       susfs:
-        description: "Aktifkan SusFS dengan fork KernelSU-Next next-susfs"
+        description: "Root hiding tidak didukung untuk melewati pemeriksaan aplikasi pihak ketiga"
         type: boolean
         default: false
       lto:
@@ -45,9 +45,9 @@ on:
       bbrv3:
         description: "BBRv3 khusus Android 12 / Linux 5.10"
         type: boolean
-        default: false
+        default: true
       bore:
-        description: "BORE scheduler (eksperimental; ditandai non-tersedia sampai patch 5.10 terverifikasi)"
+        description: "BORE scheduler (belum tersedia: tidak ada patch 5.10 terverifikasi)"
         type: boolean
         default: false
       ntsync:
@@ -138,26 +138,19 @@ jobs:
           echo "Sublevel dinaikkan ke 5.10.276"
           make -s kernelversion
 
+      - name: Validasi SusFS
+        if: ${{ inputs.susfs }}
+        run: |
+          echo "::error::SusFS/root-hiding integration is not supported for bypassing third-party application checks"
+          exit 1
+
       - name: Tambahkan KernelSU Next
         if: ${{ inputs.kernelsu }}
         working-directory: kernel
         run: |
-          if [ "${{ inputs.susfs }}" = "true" ]; then
-            git clone --depth 1 --branch next-susfs \
-              https://github.com/pershoot/KernelSU-Next.git KernelSU-Next
-            DRIVER_DIR="$PWD/drivers"
-            mkdir -p "$DRIVER_DIR"
-            ln -sfn "$(realpath --relative-to="$DRIVER_DIR" "$PWD/KernelSU-Next/kernel")" \
-              "$DRIVER_DIR/kernelsu"
-            grep -q "kernelsu" "$DRIVER_DIR/Makefile" ||
-              printf "\nobj-\$(CONFIG_KSU) += kernelsu/\n" >> "$DRIVER_DIR/Makefile"
-            grep -q 'source "drivers/kernelsu/Kconfig"' "$DRIVER_DIR/Kconfig" ||
-              sed -i '/endmenu/i\source "drivers/kernelsu/Kconfig"' "$DRIVER_DIR/Kconfig"
-          else
-            curl -fsSL \
-              "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/${{ inputs.kernelsu_tag }}/kernel/setup.sh" |
-              bash -s "${{ inputs.kernelsu_tag }}"
-          fi
+          curl -fsSL \
+            "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/${{ inputs.kernelsu_tag }}/kernel/setup.sh" |
+            bash -s "${{ inputs.kernelsu_tag }}"
           git -C KernelSU-Next describe --tags || true
           cat >> arch/arm64/configs/${DEFCONFIG} <<'EOF'
           CONFIG_KSU=y
@@ -192,37 +185,6 @@ jobs:
           echo "KVER=$(make -s kernelversion)" >> "$GITHUB_ENV"
           echo 'CONFIG_LOCALVERSION="${{ inputs.kernel_suffix }}"' >> arch/arm64/configs/${DEFCONFIG}
           echo '# CONFIG_LOCALVERSION_AUTO is not set' >> arch/arm64/configs/${DEFCONFIG}
-
-      - name: Aktifkan SusFS
-        if: ${{ inputs.susfs }}
-        working-directory: kernel
-        run: |
-          curl -fsSL \
-            "https://raw.githubusercontent.com/Star-Seven/susfs4ksu/main/kernel_patches/50_add_susfs_in_kernel-4.14.patch" \
-            -o /tmp/susfs.patch
-          if ! git apply --check -p1 /tmp/susfs.patch; then
-            echo "::error::SusFS kernel patch belum kompatibel dengan source 5.10.275 ini"
-            git apply --stat -p1 /tmp/susfs.patch || true
-            exit 1
-          fi
-          git apply -p1 /tmp/susfs.patch
-          cat >> arch/arm64/configs/${DEFCONFIG} <<'EOF'
-          CONFIG_KSU_SUSFS=y
-          CONFIG_KSU_SUSFS_SUS_PATH=y
-          CONFIG_KSU_SUSFS_SUS_MOUNT=y
-          CONFIG_KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT=y
-          CONFIG_KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT=y
-          CONFIG_KSU_SUSFS_SUS_KSTAT=y
-          CONFIG_KSU_SUSFS_TRY_UMOUNT=y
-          CONFIG_KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT=y
-          CONFIG_KSU_SUSFS_SPOOF_UNAME=y
-          CONFIG_KSU_SUSFS_ENABLE_LOG=y
-          CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y
-          CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y
-          CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
-          CONFIG_KSU_SUSFS_SUS_SU=y
-          CONFIG_KSU_SUSFS_SUS_MAP=y
-          EOF
 
       - name: Timer 300 Hz
         if: ${{ inputs.hz_300 }}
@@ -302,10 +264,23 @@ jobs:
         if: ${{ inputs.net_tweaks }}
         working-directory: kernel
         run: |
-          cat >> arch/arm64/configs/${DEFCONFIG} <<'EOF'
+          if [ "${{ inputs.bbrv3 }}" = "true" ]; then
+            cat >> arch/arm64/configs/${DEFCONFIG} <<'EOF'
+          CONFIG_TCP_CONG_ADVANCED=y
+          # CONFIG_TCP_CONG_BBR is not set
+          CONFIG_TCP_CONG_BBR3=y
+          CONFIG_DEFAULT_BBR3=y
+          CONFIG_DEFAULT_TCP_CONG="bbr3"
+          CONFIG_NET_SCH_FQ=y
+          EOF
+          else
+            cat >> arch/arm64/configs/${DEFCONFIG} <<'EOF'
           CONFIG_TCP_CONG_BBR=y
           CONFIG_DEFAULT_BBR=y
           CONFIG_DEFAULT_TCP_CONG="bbr"
+          EOF
+          fi
+          cat >> arch/arm64/configs/${DEFCONFIG} <<'EOF'
           CONFIG_NET_SCH_FQ=y
           CONFIG_NET_SCH_FQ_CODEL=y
           CONFIG_NET_SCH_CAKE=y
@@ -318,22 +293,19 @@ jobs:
         if: ${{ inputs.bbrv3 }}
         working-directory: kernel
         run: |
-          for patch in \
-            common/bbrv3/0001-net-tcp-backport-BBRv3-to-android12-5.10.patch \
-            common/bbrv3/sysctl_add_proc_dou8vec_minmax.patch \
-            common/bbrv3/sysctl_fix_data-races_in_proc_dou8vec_minmax.patch
-          do
-            name=$(basename "$patch")
-            curl -fsSL \
-              "https://raw.githubusercontent.com/WildKernels/kernel_patches/main/$patch" \
-              -o "/tmp/$name"
-            git apply --check -p1 "/tmp/$name"
-            git apply -p1 "/tmp/$name"
-          done
+          patch=common/bbrv3/0001-net-tcp-backport-BBRv3-to-android12-5.10-lts.patch
+          curl -fsSL \
+            "https://raw.githubusercontent.com/WildKernels/kernel_patches/70c394f16d82b0f85a4f07617630d82dde6d203c/$patch" \
+            -o /tmp/bbrv3.patch
+          git apply --check -p1 /tmp/bbrv3.patch
+          git apply -p1 /tmp/bbrv3.patch
           cat >> arch/arm64/configs/${DEFCONFIG} <<'EOF'
-          CONFIG_TCP_CONG_BBR=y
-          CONFIG_DEFAULT_BBR=y
-          CONFIG_DEFAULT_TCP_CONG="bbr"
+          CONFIG_TCP_CONG_ADVANCED=y
+          # CONFIG_TCP_CONG_BBR is not set
+          CONFIG_TCP_CONG_BBR3=y
+          CONFIG_DEFAULT_BBR3=y
+          CONFIG_DEFAULT_TCP_CONG="bbr3"
+          CONFIG_NET_SCH_FQ=y
           EOF
 
       - name: Terapkan NTSync
@@ -346,11 +318,12 @@ jobs:
           do
             name=$(basename "$patch")
             curl -fsSL \
-              "https://raw.githubusercontent.com/WildKernels/kernel_patches/main/$patch" \
+              "https://raw.githubusercontent.com/WildKernels/kernel_patches/70c394f16d82b0f85a4f07617630d82dde6d203c/$patch" \
               -o "/tmp/$name"
             git apply --check -p1 "/tmp/$name"
             git apply -p1 "/tmp/$name"
           done
+          echo "CONFIG_NTSYNC=y" >> arch/arm64/configs/${DEFCONFIG}
 
       - name: Validasi BORE
         if: ${{ inputs.bore }}
@@ -370,6 +343,14 @@ jobs:
             CROSS_COMPILE_COMPAT=arm-linux-gnueabi- O=out"
           sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
           make $MAKE_ARGS ${DEFCONFIG}
+          if [ "${{ inputs.bbrv3 }}" = "true" ]; then
+            grep -qx 'CONFIG_TCP_CONG_BBR3=y' out/.config
+            grep -qx 'CONFIG_DEFAULT_BBR3=y' out/.config
+            grep -qx 'CONFIG_DEFAULT_TCP_CONG="bbr3"' out/.config
+          fi
+          if [ "${{ inputs.ntsync }}" = "true" ]; then
+            grep -qx 'CONFIG_NTSYNC=y' out/.config
+          fi
           make $MAKE_ARGS -j"$(nproc)" Image
           ls -lh out/arch/arm64/boot/Image
 
