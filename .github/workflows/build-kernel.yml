@@ -173,8 +173,13 @@ jobs:
             full) echo "CONFIG_LTO_CLANG_FULL=y" >> arch/arm64/configs/${DEFCONFIG} ;;
             none) echo "CONFIG_LTO_NONE=y"        >> arch/arm64/configs/${DEFCONFIG} ;;
           esac
-          echo "# CONFIG_CFI_CLANG is not set" >> arch/arm64/configs/${DEFCONFIG}
-          echo "# CONFIG_SHADOW_CALL_STACK is not set" >> arch/arm64/configs/${DEFCONFIG}
+          # CFI & Shadow Call Stack tetap aktif (bawaan gki_defconfig): modul vendor
+          # dikompilasi dengan SCS, jadi mematikannya membuat HP bootloop.
+          # CFI butuh LTO, jadi hanya dimatikan bila LTO=none (SCS tetap aktif).
+          if [ "${{ inputs.lto }}" = "none" ]; then
+            echo "::warning::LTO=none -> CFI dimatikan (hanya untuk tes, bisa bootloop)"
+            echo "# CONFIG_CFI_CLANG is not set" >> arch/arm64/configs/${DEFCONFIG}
+          fi
 
       - name: Atur nama versi kernel
         working-directory: kernel
