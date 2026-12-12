@@ -63,7 +63,7 @@ on:
         type: boolean
         default: true
       container:
-        description: "Dukungan container (Droidspaces/Ubuntu): namespace, IPC, macvlan, NAT66, dll"
+        description: "Dukungan container (Droidspaces/Ubuntu): namespace, IPC (dengan patch kABI agar tidak bootloop), macvlan, NAT66, dll"
         type: boolean
         default: true
       kernel_suffix:
@@ -111,6 +111,7 @@ jobs:
       - name: Siapkan source kernel
         run: |
           cp src/patches/oplus-crown.patch /tmp/oplus-crown.patch
+          cp -r src/patches/droidspaces /tmp/droidspaces-patches
           if [ -z "${{ inputs.kernel_repo }}" ]; then
             mv src kernel
           else
@@ -252,6 +253,15 @@ jobs:
         if: ${{ inputs.container }}
         working-directory: kernel
         run: |
+          # SYSVIPC / IPC_NS / POSIX_MQUEUE mengubah struct task_struct & user_struct
+          # (kABI). Tanpa dua patch ini modul vendor gagal dimuat -> bootloop.
+          # CGROUP_PIDS dan CGROUP_DEVICE sengaja TIDAK diaktifkan: keduanya menambah
+          # subsistem cgroup dan mengubah CRC ribuan simbol (juga bootloop).
+          for p in /tmp/droidspaces-patches/*.patch; do
+            git apply --check -p1 "$p"
+            git apply -p1 "$p"
+          done
+          sed -i -E '/^CONFIG_(CGROUP_PIDS|CGROUP_DEVICE)=/d' arch/arm64/configs/${DEFCONFIG}
           cat >> arch/arm64/configs/${DEFCONFIG} <<'EOF'
           CONFIG_NAMESPACES=y
           CONFIG_UTS_NS=y
@@ -265,8 +275,6 @@ jobs:
           CONFIG_DEVTMPFS=y
           CONFIG_TMPFS_POSIX_ACL=y
           CONFIG_TMPFS_XATTR=y
-          CONFIG_CGROUP_DEVICE=y
-          CONFIG_CGROUP_PIDS=y
           CONFIG_CGROUP_FREEZER=y
           CONFIG_OVERLAY_FS=y
           CONFIG_VETH=y
