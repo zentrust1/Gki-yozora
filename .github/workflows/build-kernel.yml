@@ -4,15 +4,15 @@ on:
   workflow_dispatch:
     inputs:
       kernel_repo:
-        description: "Repo source kernel (owner/repo)"
-        default: "MillenniumOSS/android_kernel_common_millennium_android12-5.10"
+        description: "Repo source kernel lain (owner/repo). Kosongkan = pakai source di repo ini"
+        default: ""
       kernel_branch:
-        description: "Branch source kernel"
+        description: "Branch (hanya jika kernel_repo diisi)"
         default: "chihiro-main"
       apply_oplus:
-        description: "Terapkan patch Oplus (patches/oplus-crown.patch)"
+        description: "Terapkan patch Oplus (hanya jika kernel_repo diisi; source repo ini sudah memuat Oplus)"
         type: boolean
-        default: true
+        default: false
       bump_276:
         description: "Naik ke 5.10.276 (patch inkremental kernel.org, eksperimental)"
         type: boolean
@@ -46,8 +46,11 @@ jobs:
       DEFCONFIG: gki_defconfig
       LLVM_VER: "15"
     steps:
-      - name: Ambil repo ini (patch)
+      - name: Ambil repo ini
         uses: actions/checkout@v4
+        with:
+          path: src
+          fetch-depth: 1
 
       - name: Bebaskan ruang disk
         run: |
@@ -63,19 +66,24 @@ jobs:
             clang-${LLVM_VER} lld-${LLVM_VER} llvm-${LLVM_VER}
           sudo update-alternatives --install /usr/bin/clang clang /usr/bin/clang-${LLVM_VER} 100
 
-      - name: Ambil source kernel
+      - name: Siapkan source kernel
         run: |
-          git clone --depth 1 -b "${{ inputs.kernel_branch }}" \
-            "https://github.com/${{ inputs.kernel_repo }}" kernel
+          cp src/patches/oplus-crown.patch /tmp/oplus-crown.patch
+          if [ -z "${{ inputs.kernel_repo }}" ]; then
+            mv src kernel
+          else
+            git clone --depth 1 -b "${{ inputs.kernel_branch }}" \
+              "https://github.com/${{ inputs.kernel_repo }}" kernel
+          fi
           cd kernel
           echo "KVER=$(make -s kernelversion)" >> "$GITHUB_ENV"
 
       - name: Terapkan patch Oplus
-        if: ${{ inputs.apply_oplus }}
+        if: ${{ inputs.apply_oplus && inputs.kernel_repo != '' }}
         working-directory: kernel
         run: |
-          git apply --check -p1 "$GITHUB_WORKSPACE/patches/oplus-crown.patch"
-          git apply -p1 "$GITHUB_WORKSPACE/patches/oplus-crown.patch"
+          git apply --check -p1 /tmp/oplus-crown.patch
+          git apply -p1 /tmp/oplus-crown.patch
           echo "Patch Oplus diterapkan"
 
       - name: Naik ke 5.10.276 (opsional)
