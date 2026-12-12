@@ -13,10 +13,6 @@ on:
         description: "Terapkan patch Oplus (hanya jika kernel_repo diisi; source repo ini sudah memuat Oplus)"
         type: boolean
         default: false
-      bump_276:
-        description: "Naik ke 5.10.276 (eksperimental; patch vendor saat ini memiliki konflik)"
-        type: boolean
-        default: false
       sched_assist:
         description: "Aktifkan Oplus Sched Assist (untuk ROM ColorOS/port Oplus)"
         type: boolean
@@ -127,16 +123,6 @@ jobs:
           git apply --check -p1 /tmp/oplus-crown.patch
           git apply -p1 /tmp/oplus-crown.patch
           echo "Patch Oplus diterapkan"
-
-      - name: Naik ke 5.10.276 (opsional)
-        if: ${{ inputs.bump_276 }}
-        working-directory: kernel
-        run: |
-          curl -fsSL https://cdn.kernel.org/pub/linux/kernel/v5.x/incr/patch-5.10.275-276.xz | xz -dc > /tmp/276.patch
-          git apply --check -p1 /tmp/276.patch
-          git apply -p1 /tmp/276.patch
-          echo "Sublevel dinaikkan ke 5.10.276"
-          make -s kernelversion
 
       - name: Validasi SusFS
         if: ${{ inputs.susfs }}
