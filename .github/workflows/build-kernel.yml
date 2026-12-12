@@ -214,6 +214,7 @@ jobs:
           echo "KVER=$(make -s kernelversion)" >> "$GITHUB_ENV"
           echo 'CONFIG_LOCALVERSION="${{ inputs.kernel_suffix }}"' >> arch/arm64/configs/${DEFCONFIG}
           echo '# CONFIG_LOCALVERSION_AUTO is not set' >> arch/arm64/configs/${DEFCONFIG}
+          touch .scmversion
 
       - name: Timer 300 Hz
         if: ${{ inputs.hz_300 }}
