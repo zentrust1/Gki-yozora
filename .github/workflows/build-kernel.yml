@@ -14,9 +14,9 @@ on:
         type: boolean
         default: false
       bump_276:
-        description: "Naik ke 5.10.276 (patch inkremental kernel.org, eksperimental)"
+        description: "Naik ke 5.10.276 (eksperimental; patch vendor saat ini memiliki konflik)"
         type: boolean
-        default: true
+        default: false
       sched_assist:
         description: "Aktifkan Oplus Sched Assist (untuk ROM ColorOS/port Oplus)"
         type: boolean
