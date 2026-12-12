@@ -25,11 +25,35 @@ on:
         description: "Tambahkan KernelSU Next"
         type: boolean
         default: true
+      kernelsu_tag:
+        description: "Tag KernelSU Next yang dipakai"
+        default: "v3.4.2"
+      susfs:
+        description: "Aktifkan SusFS dengan fork KernelSU-Next next-susfs"
+        type: boolean
+        default: false
       lto:
         description: "Mode LTO"
         type: choice
         options: [thin, none, full]
         default: thin
+      io_scheduler:
+        description: "I/O scheduler default"
+        type: choice
+        options: [none, bfq, deadline, kyber]
+        default: none
+      bbrv3:
+        description: "BBRv3 khusus Android 12 / Linux 5.10"
+        type: boolean
+        default: false
+      bore:
+        description: "BORE scheduler (eksperimental; ditandai non-tersedia sampai patch 5.10 terverifikasi)"
+        type: boolean
+        default: false
+      ntsync:
+        description: "NTSync untuk sinkronisasi kompatibel Windows"
+        type: boolean
+        default: false
       net_tweaks:
         description: "Optimasi jaringan (BBR + fq + CAKE)"
         type: boolean
@@ -117,8 +141,22 @@ jobs:
         if: ${{ inputs.kernelsu }}
         working-directory: kernel
         run: |
-          # Tanpa argumen: setup.sh memakai tag rilis terbaru KernelSU-Next
-          curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/dev/kernel/setup.sh" | bash -s
+          if [ "${{ inputs.susfs }}" = "true" ]; then
+            git clone --depth 1 --branch next-susfs \
+              https://github.com/pershoot/KernelSU-Next.git KernelSU-Next
+            DRIVER_DIR="$PWD/drivers"
+            mkdir -p "$DRIVER_DIR"
+            ln -sfn "$(realpath --relative-to="$DRIVER_DIR" "$PWD/KernelSU-Next/kernel")" \
+              "$DRIVER_DIR/kernelsu"
+            grep -q "kernelsu" "$DRIVER_DIR/Makefile" ||
+              printf "\nobj-\$(CONFIG_KSU) += kernelsu/\n" >> "$DRIVER_DIR/Makefile"
+            grep -q 'source "drivers/kernelsu/Kconfig"' "$DRIVER_DIR/Kconfig" ||
+              sed -i '/endmenu/i\source "drivers/kernelsu/Kconfig"' "$DRIVER_DIR/Kconfig"
+          else
+            curl -fsSL \
+              "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/${{ inputs.kernelsu_tag }}/kernel/setup.sh" |
+              bash -s "${{ inputs.kernelsu_tag }}"
+          fi
           git -C KernelSU-Next describe --tags || true
           cat >> arch/arm64/configs/${DEFCONFIG} <<'EOF'
           CONFIG_KSU=y
@@ -152,12 +190,70 @@ jobs:
           echo 'CONFIG_LOCALVERSION="${{ inputs.kernel_suffix }}"' >> arch/arm64/configs/${DEFCONFIG}
           echo '# CONFIG_LOCALVERSION_AUTO is not set' >> arch/arm64/configs/${DEFCONFIG}
 
+      - name: Aktifkan SusFS
+        if: ${{ inputs.susfs }}
+        working-directory: kernel
+        run: |
+          curl -fsSL \
+            "https://raw.githubusercontent.com/Star-Seven/susfs4ksu/main/kernel_patches/50_add_susfs_in_kernel-4.14.patch" \
+            -o /tmp/susfs.patch
+          if ! git apply --check -p1 /tmp/susfs.patch; then
+            echo "::error::SusFS kernel patch belum kompatibel dengan source 5.10.275 ini"
+            git apply --stat -p1 /tmp/susfs.patch || true
+            exit 1
+          fi
+          git apply -p1 /tmp/susfs.patch
+          cat >> arch/arm64/configs/${DEFCONFIG} <<'EOF'
+          CONFIG_KSU_SUSFS=y
+          CONFIG_KSU_SUSFS_SUS_PATH=y
+          CONFIG_KSU_SUSFS_SUS_MOUNT=y
+          CONFIG_KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT=y
+          CONFIG_KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT=y
+          CONFIG_KSU_SUSFS_SUS_KSTAT=y
+          CONFIG_KSU_SUSFS_TRY_UMOUNT=y
+          CONFIG_KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT=y
+          CONFIG_KSU_SUSFS_SPOOF_UNAME=y
+          CONFIG_KSU_SUSFS_ENABLE_LOG=y
+          CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y
+          CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y
+          CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
+          CONFIG_KSU_SUSFS_SUS_SU=y
+          CONFIG_KSU_SUSFS_SUS_MAP=y
+          EOF
+
       - name: Timer 300 Hz
         if: ${{ inputs.hz_300 }}
         working-directory: kernel
         run: |
           echo "# CONFIG_HZ_250 is not set" >> arch/arm64/configs/${DEFCONFIG}
           echo "CONFIG_HZ_300=y" >> arch/arm64/configs/${DEFCONFIG}
+
+      - name: Atur I/O scheduler
+        working-directory: kernel
+        run: |
+          case "${{ inputs.io_scheduler }}" in
+            none)
+              echo "CONFIG_MQ_IOSCHED_DEADLINE=y" >> arch/arm64/configs/${DEFCONFIG}
+              echo "CONFIG_MQ_IOSCHED_KYBER=y" >> arch/arm64/configs/${DEFCONFIG}
+              echo "CONFIG_IOSCHED_BFQ=y" >> arch/arm64/configs/${DEFCONFIG}
+              sed -i '/CONFIG_CMDLINE=/c\CONFIG_CMDLINE="elevator=none stack_depot_disable=on kasan.stacktrace=off kvm-arm.mode=protected cgroup_disable=pressure cgroup.memory=nokmem noirqdebug"' arch/arm64/configs/${DEFCONFIG}
+              ;;
+            bfq)
+              echo "CONFIG_IOSCHED_BFQ=y" >> arch/arm64/configs/${DEFCONFIG}
+              echo "CONFIG_BFQ_GROUP_IOSCHED=y" >> arch/arm64/configs/${DEFCONFIG}
+              echo "CONFIG_MQ_IOSCHED_DEADLINE=y" >> arch/arm64/configs/${DEFCONFIG}
+              ;;
+            deadline)
+              echo "CONFIG_MQ_IOSCHED_DEADLINE=y" >> arch/arm64/configs/${DEFCONFIG}
+              echo "# CONFIG_IOSCHED_BFQ is not set" >> arch/arm64/configs/${DEFCONFIG}
+              sed -i '/CONFIG_CMDLINE=/c\CONFIG_CMDLINE="elevator=mq-deadline stack_depot_disable=on kasan.stacktrace=off kvm-arm.mode=protected cgroup_disable=pressure cgroup.memory=nokmem noirqdebug"' arch/arm64/configs/${DEFCONFIG}
+              ;;
+            kyber)
+              echo "CONFIG_MQ_IOSCHED_KYBER=y" >> arch/arm64/configs/${DEFCONFIG}
+              echo "# CONFIG_IOSCHED_BFQ is not set" >> arch/arm64/configs/${DEFCONFIG}
+              sed -i '/CONFIG_CMDLINE=/c\CONFIG_CMDLINE="elevator=kyber stack_depot_disable=on kasan.stacktrace=off kvm-arm.mode=protected cgroup_disable=pressure cgroup.memory=nokmem noirqdebug"' arch/arm64/configs/${DEFCONFIG}
+              ;;
+          esac
 
       - name: Dukungan container
         if: ${{ inputs.container }}
@@ -215,6 +311,51 @@ jobs:
           CONFIG_DEFAULT_NET_SCH="fq"
           EOF
 
+      - name: Terapkan BBRv3
+        if: ${{ inputs.bbrv3 }}
+        working-directory: kernel
+        run: |
+          for patch in \
+            common/bbrv3/0001-net-tcp-backport-BBRv3-to-android12-5.10.patch \
+            common/bbrv3/sysctl_add_proc_dou8vec_minmax.patch \
+            common/bbrv3/sysctl_fix_data-races_in_proc_dou8vec_minmax.patch
+          do
+            name=$(basename "$patch")
+            curl -fsSL \
+              "https://raw.githubusercontent.com/WildKernels/kernel_patches/main/$patch" \
+              -o "/tmp/$name"
+            git apply --check -p1 "/tmp/$name"
+            git apply -p1 "/tmp/$name"
+          done
+          cat >> arch/arm64/configs/${DEFCONFIG} <<'EOF'
+          CONFIG_TCP_CONG_BBR=y
+          CONFIG_DEFAULT_BBR=y
+          CONFIG_DEFAULT_TCP_CONG="bbr"
+          EOF
+
+      - name: Terapkan NTSync
+        if: ${{ inputs.ntsync }}
+        working-directory: kernel
+        run: |
+          for patch in \
+            common/ntsync/ntsync_base.patch \
+            common/ntsync/ntsync_compat_android12-5.10.patch
+          do
+            name=$(basename "$patch")
+            curl -fsSL \
+              "https://raw.githubusercontent.com/WildKernels/kernel_patches/main/$patch" \
+              -o "/tmp/$name"
+            git apply --check -p1 "/tmp/$name"
+            git apply -p1 "/tmp/$name"
+          done
+
+      - name: Validasi BORE
+        if: ${{ inputs.bore }}
+        working-directory: kernel
+        run: |
+          echo "::error::BORE belum diaktifkan: tidak ada patch BORE 5.10 yang terverifikasi untuk source ini"
+          exit 1
+
       - name: Build kernel
         working-directory: kernel
         run: |
@@ -246,7 +387,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p manager
-          KSU_TAG=$(git -C kernel/KernelSU-Next describe --tags --abbrev=0)
+          if [ "${{ inputs.susfs }}" = "true" ]; then
+            KSU_TAG="${{ inputs.kernelsu_tag }}"
+          else
+            KSU_TAG=$(git -C kernel/KernelSU-Next describe --tags --abbrev=0)
+          fi
+          if [ -z "$KSU_TAG" ]; then
+            KSU_TAG="${{ inputs.kernelsu_tag }}"
+          fi
           echo "KSU_TAG=$KSU_TAG" >> "$GITHUB_ENV"
           gh release download "$KSU_TAG" -R KernelSU-Next/KernelSU-Next -p '*.apk' -D manager \
             || gh release download -R KernelSU-Next/KernelSU-Next -p '*.apk' -D manager
@@ -274,11 +422,17 @@ jobs:
             echo "- Source: ${{ inputs.kernel_repo || github.repository }} @ $(git -C kernel rev-parse --short HEAD)"
             echo "- Compiler: $(clang-${LLVM_VER} --version | head -1)"
             echo "- LTO: ${{ inputs.lto }}"
+            echo "- I/O scheduler: ${{ inputs.io_scheduler }}"
             echo "- Oplus Sched Assist: ${{ inputs.sched_assist }}"
             echo "- Optimasi jaringan (BBR, fq, CAKE): ${{ inputs.net_tweaks }}"
+            echo "- SusFS: ${{ inputs.susfs }}"
+            echo "- BBRv3: ${{ inputs.bbrv3 }}"
+            echo "- NTSync: ${{ inputs.ntsync }}"
+            echo "- BORE: ${{ inputs.bore }}"
             if [ "${{ inputs.kernelsu }}" = "true" ]; then
               echo "- KernelSU Next: ${{ env.KSU_TAG }}"
               echo "- APK manager di rilis ini (varian normal dan spoofed jika tersedia):"
+              shopt -s nullglob
               for f in manager/*.apk; do echo "  - $(basename "$f")"; done
             else
               echo "- KernelSU Next: tidak disertakan"
@@ -300,6 +454,7 @@ jobs:
           TAG="${{ inputs.kernel_name }}-${{ env.KVER }}-b${{ github.run_number }}"
           FILES=("${{ inputs.kernel_name }}-${{ env.KVER }}.zip")
           if [ "${{ inputs.kernelsu }}" = "true" ]; then
+            shopt -s nullglob
             for f in manager/*.apk; do FILES+=("$f"); done
           fi
           gh release create "$TAG" "${FILES[@]}" \
