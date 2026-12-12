@@ -40,6 +40,12 @@ on:
       kernel_name:
         description: "Nama untuk zip hasil"
         default: "GKI-5.10"
+      changelog:
+        description: "Catatan perubahan tambahan untuk release (opsional)"
+        default: ""
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -179,10 +185,61 @@ jobs:
           sed -i 's/^IS_SLOT_DEVICE=.*/IS_SLOT_DEVICE=auto;/' ak3/anykernel.sh
           cd ak3 && zip -r9 "../${{ inputs.kernel_name }}-${{ env.KVER }}.zip" . -x '.git*'
 
-      - name: Upload hasil
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ inputs.kernel_name }}-${{ env.KVER }}
-          path: |
-            ${{ inputs.kernel_name }}-${{ env.KVER }}.zip
-            kernel/out/arch/arm64/boot/Image
+      - name: Unduh manager KernelSU Next
+        if: ${{ inputs.kernelsu }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p manager
+          KSU_TAG=$(git -C kernel/KernelSU-Next describe --tags --abbrev=0)
+          echo "KSU_TAG=$KSU_TAG" >> "$GITHUB_ENV"
+          gh release download "$KSU_TAG" -R KernelSU-Next/KernelSU-Next -p '*.apk' -D manager \
+            || gh release download -R KernelSU-Next/KernelSU-Next -p '*.apk' -D manager
+          ls -lh manager
+
+      - name: Buat changelog
+        run: |
+          {
+            echo "## ${{ inputs.kernel_name }} ${{ env.KVER }}${{ inputs.kernel_suffix }}"
+            echo
+            if [ -n "${{ inputs.changelog }}" ]; then
+              echo "### Catatan"
+              echo "${{ inputs.changelog }}"
+              echo
+            fi
+            echo "### Isi build"
+            echo "- Kernel: ${{ env.KVER }}${{ inputs.kernel_suffix }} (android12-5.10, arm64)"
+            echo "- Source: ${{ inputs.kernel_repo || github.repository }} @ $(git -C kernel rev-parse --short HEAD)"
+            echo "- Compiler: $(clang-${LLVM_VER} --version | head -1)"
+            echo "- LTO: ${{ inputs.lto }}"
+            echo "- Oplus Sched Assist: ${{ inputs.sched_assist }}"
+            echo "- Optimasi jaringan (BBR, fq, CAKE): ${{ inputs.net_tweaks }}"
+            if [ "${{ inputs.kernelsu }}" = "true" ]; then
+              echo "- KernelSU Next: ${{ env.KSU_TAG }} (manager APK ikut di rilis ini)"
+            else
+              echo "- KernelSU Next: tidak disertakan"
+            fi
+            echo
+            echo "### Cara pasang"
+            echo "1. Backup partisi boot."
+            echo "2. Flash zip kernel lewat recovery (OrangeFox)."
+            echo "3. Pasang APK manager KernelSU Next (versi harus sama dengan kernel)."
+            echo
+            echo "Dibangun: $(date -u '+%Y-%m-%d %H:%M UTC')"
+          } > CHANGELOG.md
+          cat CHANGELOG.md
+
+      - name: Buat release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ inputs.kernel_name }}-${{ env.KVER }}-b${{ github.run_number }}"
+          FILES=("${{ inputs.kernel_name }}-${{ env.KVER }}.zip")
+          if [ "${{ inputs.kernelsu }}" = "true" ]; then
+            for f in manager/*.apk; do FILES+=("$f"); done
+          fi
+          gh release create "$TAG" "${FILES[@]}" \
+            --repo "${{ github.repository }}" \
+            --target "${{ github.sha }}" \
+            --title "${{ inputs.kernel_name }} ${{ env.KVER }}${{ inputs.kernel_suffix }}" \
+            --notes-file CHANGELOG.md
