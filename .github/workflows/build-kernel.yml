@@ -217,7 +217,9 @@ jobs:
             echo "- Oplus Sched Assist: ${{ inputs.sched_assist }}"
             echo "- Optimasi jaringan (BBR, fq, CAKE): ${{ inputs.net_tweaks }}"
             if [ "${{ inputs.kernelsu }}" = "true" ]; then
-              echo "- KernelSU Next: ${{ env.KSU_TAG }} (manager APK ikut di rilis ini)"
+              echo "- KernelSU Next: ${{ env.KSU_TAG }}"
+              echo "- APK manager di rilis ini (varian normal dan spoofed jika tersedia):"
+              for f in manager/*.apk; do echo "  - $(basename "$f")"; done
             else
               echo "- KernelSU Next: tidak disertakan"
             fi
