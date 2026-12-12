@@ -198,13 +198,15 @@ jobs:
           ls -lh manager
 
       - name: Buat changelog
+        env:
+          CHANGELOG_INPUT: ${{ inputs.changelog }}
         run: |
           {
             echo "## ${{ inputs.kernel_name }} ${{ env.KVER }}${{ inputs.kernel_suffix }}"
             echo
-            if [ -n "${{ inputs.changelog }}" ]; then
+            if [ -n "$CHANGELOG_INPUT" ]; then
               echo "### Catatan"
-              echo "${{ inputs.changelog }}"
+              echo "$CHANGELOG_INPUT"
               echo
             fi
             echo "### Isi build"
