@@ -5,10 +5,10 @@ on:
     inputs:
       kernel_repo:
         description: "Repo source kernel (owner/repo)"
-        default: "MillenniumOSS/android_kernel_common_millennium_android12-5.10"
+        default: "ValentineSCLAIR/kernel_android12-5.10"
       kernel_branch:
         description: "Branch source kernel"
-        default: "chihiro-main"
+        default: "crown-main"
       kernelsu:
         description: "Tambahkan KernelSU Next"
         type: boolean
