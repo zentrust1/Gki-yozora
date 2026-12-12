@@ -18,6 +18,10 @@ on:
         type: choice
         options: [thin, none, full]
         default: thin
+      net_tweaks:
+        description: "Optimasi jaringan (BBR + fq + CAKE)"
+        type: boolean
+        default: true
       kernel_name:
         description: "Nama untuk zip hasil"
         default: "GKI-5.10"
@@ -67,6 +71,22 @@ jobs:
             full) echo "CONFIG_LTO_CLANG_FULL=y" >> arch/arm64/configs/${DEFCONFIG} ;;
             none) echo "CONFIG_LTO_NONE=y"        >> arch/arm64/configs/${DEFCONFIG} ;;
           esac
+
+      - name: Optimasi jaringan
+        if: ${{ inputs.net_tweaks }}
+        working-directory: kernel
+        run: |
+          cat >> arch/arm64/configs/${DEFCONFIG} <<'EOF'
+          CONFIG_TCP_CONG_BBR=y
+          CONFIG_DEFAULT_BBR=y
+          CONFIG_DEFAULT_TCP_CONG="bbr"
+          CONFIG_NET_SCH_FQ=y
+          CONFIG_NET_SCH_FQ_CODEL=y
+          CONFIG_NET_SCH_CAKE=y
+          CONFIG_NET_SCH_DEFAULT=y
+          CONFIG_DEFAULT_FQ=y
+          CONFIG_DEFAULT_NET_SCH="fq"
+          EOF
 
       - name: Build kernel
         working-directory: kernel
