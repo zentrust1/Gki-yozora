@@ -1223,7 +1223,6 @@ static const struct regmap_config saw_regmap_config = {
 	.reg_bits = 32,
 	.val_bits = 32,
 	.reg_stride = 4,
-	.use_raw_spinlock = true,
 };
 
 static void spmi_saw_set_vdd(void *data)
