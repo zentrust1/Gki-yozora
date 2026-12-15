@@ -1,0 +1,86 @@
+name: Fast Mali kbase module build (iterasi error)
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: "Branch kernel/GKI"
+        default: "advan-x1-gpu-test"
+      mali_ver:
+        description: "Versi Mali di mali_valhall (r43p0, r38p1, dst)"
+        default: "r43p0"
+
+permissions:
+  contents: read
+
+jobs:
+  mali:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    env:
+      ARCH: arm64
+      DEFCONFIG: gki_defconfig
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.branch }}
+          fetch-depth: 1
+
+      - name: Dependensi
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison flex libssl-dev libelf-dev cpio zip unzip xz-utils lz4 zstd \
+            python3 git curl dwarves clang-15 lld-15 llvm-15 gcc-aarch64-linux-gnu
+          echo "/usr/lib/llvm-15/bin" >> "$GITHUB_PATH"
+
+      - name: Konfigurasi kernel + modules_prepare
+        run: |
+          cat arch/arm64/configs/yozora_advan_x1.fragment >> arch/arm64/configs/${DEFCONFIG}
+          sed -i '/^CONFIG_LTO_CLANG_FULL=/d' arch/arm64/configs/${DEFCONFIG}
+          export MAKE_ARGS="ARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip CROSS_COMPILE=aarch64-linux-gnu- O=$(pwd)/out"
+          echo "MAKE_ARGS=$MAKE_ARGS" >> "$GITHUB_ENV"
+          make $MAKE_ARGS ${DEFCONFIG}
+          make $MAKE_ARGS -j"$(nproc)" modules_prepare
+          cat out/include/config/kernel.release
+
+      - name: Ambil source Mali dan MT6789
+        run: |
+          git clone --depth 1 -b lineage-23.2 \
+            https://github.com/mt6789-transsion/android_vendor_mediatek_kernel_modules-6.12.git \
+            /tmp/mtk-transsion
+          git clone --depth 1 -b vic \
+            https://github.com/xiaomi-mt6789-devs/kernel_xiaomi-yunluo.git \
+            /tmp/kernel-xiaomi-mt6789
+
+      - name: Backport dan build modul (semua error dikumpulkan)
+        run: |
+          VER="${{ inputs.mali_ver }}"
+          ROOT=/tmp/mtk-transsion/gpu/gpu_mali/mali_valhall/mali-$VER
+          SRC=$ROOT/drivers/gpu/arm/midgard
+          test -d "$SRC"
+          python3 scripts/backport_mali_r43p0.py "$SRC"
+          cp -a /tmp/kernel-xiaomi-mt6789/drivers/gpu/mediatek/ged/include/. "$SRC/include/"
+          cp -a /tmp/kernel-xiaomi-mt6789/drivers/gpu/mediatek/gpufreq/. "$SRC/include/"
+          export MALI_PLATFORM_NAME=devicetree MTK_PLATFORM=mt6789 MTK_PLATFORM_VERSION=mt6789
+          export DEVICE_MODULES_PATH=/tmp/kernel-xiaomi-mt6789 MODULE_NAME=mali_kbase_mt6789
+          set +e
+          make -k $MAKE_ARGS -j"$(nproc)" M="$SRC" \
+            CONFIG_MALI_MIDGARD=m CONFIG_MALI_DEVFREQ=y CONFIG_PM_DEVFREQ=y \
+            CONFIG_DEVFREQ_THERMAL=y CONFIG_MALI_PLATFORM_NAME='"devicetree"' \
+            MTK_PLATFORM=mt6789 MTK_PLATFORM_VERSION=mt6789 \
+            DEVICE_MODULES_PATH=/tmp/kernel-xiaomi-mt6789 modules 2>&1 | tee mali-build.log
+          RC=${PIPESTATUS[0]}
+          echo "== ringkasan error (unik) =="
+          grep -E "error:|fatal error:|undefined|No such file" mali-build.log | sed 's#/tmp/mtk-transsion/gpu/gpu_mali/mali_valhall/##' | sort | uniq -c | sort -rn | head -60
+          find "$SRC" -name '*.ko' -print
+          echo "rc=$RC"
+          exit $RC
+
+      - name: Simpan log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mali-build-log
+          path: mali-build.log
+          if-no-files-found: ignore
