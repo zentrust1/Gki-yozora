@@ -9,7 +9,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-22.04
-    timeout-minutes: 120
+    timeout-minutes: 240
     env:
       ARCH: arm64
       DEFCONFIG: gki_defconfig
@@ -21,12 +21,32 @@ jobs:
 
       - name: Free disk
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             bc bison flex libssl-dev libelf-dev cpio zip unzip xz-utils lz4 zstd \
             python3 git curl dwarves gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
-            clang-15 lld-15 llvm-15
+            clang-15 lld-15 llvm-15 clang-22 lld-22 llvm-22 llvm-22-dev \
+            libclang-22-dev libclc-22-dev \
+            libllvmspirvlib-22-dev meson ninja-build python3-mako python3-yaml \
+            python3-packaging python3-ply pkg-config patchelf \
+            libdrm-dev libvulkan-dev libwayland-dev libx11-dev libxext-dev \
+            libxdamage-dev libxfixes-dev libxcb-glx0-dev libxcb-dri3-dev \
+            libxcb-present-dev libxcb-sync-dev libxcb-randr0-dev libxcb-xfixes0-dev \
+            libxcb-shm0-dev libxcb-keysyms1-dev libxcb-dri2-0-dev libxcb-xkb-dev \
+            libxshmfence-dev libxxf86vm-dev libxrandr-dev libzstd-dev libelf-dev \
+            libexpat1-dev libunwind-dev glslang-tools spirv-tools
+
+      - name: Install Android NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install NDK r28 and prepare build environment
+        run: |
+          yes | sdkmanager --licenses >/dev/null
+          sdkmanager --install "ndk;28.2.13676358"
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          echo "ANDROID_API=31" >> "$GITHUB_ENV"
+          echo "/usr/lib/llvm-22/bin" >> "$GITHUB_PATH"
 
       - name: Apply Yozora Advan X1 fragment
         run: |
@@ -45,6 +65,7 @@ jobs:
           grep -qx 'CONFIG_MODVERSIONS=y' out/.config
           make $MAKE_ARGS -j"$(nproc)" modules_prepare
           make $MAKE_ARGS -j"$(nproc)" Image
+          make $MAKE_ARGS -j"$(nproc)" modules
           test -s out/Module.symvers
           test -f out/include/config/kernel.release
           cat out/include/config/kernel.release
@@ -59,6 +80,136 @@ jobs:
           git clone --depth 1 -b vic \
             https://github.com/xiaomi-mt6789-devs/kernel_xiaomi-yunluo.git \
             /tmp/kernel-xiaomi-mt6789
+
+      - name: Build PanVK for Mali-G57 JM
+        run: |
+          git clone --depth 1 https://github.com/zenithblue-oss/panvk-kbase-android.git mesa-panvk
+          cd mesa-panvk
+          export LLVM=/usr/lib/llvm-22
+          export ANDROID_API=31
+          export ANDROID_NDK_ROOT="$ANDROID_NDK_ROOT"
+          ./scripts/fetch-mesa.sh
+          ./scripts/apply-patches.sh --profile g57-v9-jm
+          ./scripts/build-android.sh --profile g57-v9-jm --api 31 --ndk "$ANDROID_NDK_ROOT"
+          ./scripts/validate-binary.sh --abi android dist/android-g57-v9-jm/libvulkan_panfrost.so
+          install -D -m 0644 dist/android-g57-v9-jm/libvulkan_panfrost.so \
+            "$GITHUB_WORKSPACE/mesa-userspace/panvk/libvulkan_panfrost.so"
+
+      - name: Build Mesa 27 Zink EGL/GLES for Android
+        run: |
+          set -euxo pipefail
+          git clone --depth 1 -b main https://gitlab.freedesktop.org/mesa/mesa.git mesa-zink
+          MESA_SRC="$GITHUB_WORKSPACE/mesa-zink"
+          BUILD_DIR="$GITHUB_WORKSPACE/build/mesa-zink-android"
+          OUT_DIR="$GITHUB_WORKSPACE/mesa-userspace/zink"
+          NDK_BIN="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          SYSROOT="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          mkdir -p "$BUILD_DIR/pkgconfig-empty" "$OUT_DIR"
+          cat > "$BUILD_DIR/pkgconfig-empty/vulkan.pc" <<EOF
+          prefix=$SYSROOT
+          libdir=$SYSROOT/usr/lib/aarch64-linux-android/31
+          includedir=$SYSROOT/usr/include
+          Name: Vulkan
+          Description: Android NDK Vulkan loader and headers
+          Version: 1.3
+          Libs: -L\${libdir} -lvulkan
+          Cflags: -I\${includedir}
+          EOF
+
+          python3 - "$MESA_SRC/meson.build" <<'PY'
+          import re
+          import sys
+          text = open(sys.argv[1], encoding="utf-8").read()
+          match = re.search(r"\bversion\s*:\s*['\"]([^'\"]+)['\"]", text)
+          if not match:
+              raise SystemExit("Unable to determine upstream Mesa version")
+          version = match.group(1)
+          print(f"Upstream Mesa version: {version}")
+          if int(version.split(".", 1)[0]) < 27:
+              raise SystemExit(f"Expected Mesa 27 or later, got {version}")
+          PY
+
+          cat > "$BUILD_DIR/android-aarch64.ini" <<EOF
+          [binaries]
+          c = '$NDK_BIN/aarch64-linux-android31-clang'
+          cpp = '$NDK_BIN/aarch64-linux-android31-clang++'
+          ar = '$NDK_BIN/llvm-ar'
+          strip = '$NDK_BIN/llvm-strip'
+          pkg-config = 'pkg-config'
+
+          [properties]
+          sys_root = '$SYSROOT'
+          pkg_config_libdir = ['$BUILD_DIR/pkgconfig-empty']
+          needs_exe_wrapper = true
+
+          [host_machine]
+          system = 'android'
+          cpu_family = 'aarch64'
+          cpu = 'armv8-a'
+          endian = 'little'
+          EOF
+
+          PKG_CONFIG_LIBDIR="$BUILD_DIR/pkgconfig-empty" \
+            meson setup "$BUILD_DIR" "$MESA_SRC" \
+              --cross-file "$BUILD_DIR/android-aarch64.ini" \
+              --prefix=/system/vendor --libdir=lib64/egl \
+              -Dbuildtype=release -Ddefault_library=shared \
+              -Dgallium-drivers=zink -Dvulkan-drivers= \
+              -Dplatforms=android -Dandroid-libbacktrace=disabled \
+              -Degl=enabled -Dgles1=enabled -Dgles2=enabled \
+              -Degl-native-platform=android -Degl-lib-suffix=_mesa \
+              -Dgles-lib-suffix=_mesa -Dopengl=true -Dshared-glapi=enabled \
+              -Dglx=disabled -Dgbm=disabled -Dllvm=disabled -Dtools= \
+              -Dtests=false -Dlibdrm:default_library=static
+          ninja -C "$BUILD_DIR" -j"$(nproc)"
+
+          copy_one() {
+            name="$1"
+            source=$(find "$BUILD_DIR" -type f -name "$name" -print -quit)
+            if [ -z "$source" ]; then
+              echo "::error::Mesa build did not produce required file: $name"
+              exit 1
+            fi
+            install -m 0644 "$source" "$OUT_DIR/$name"
+          }
+          copy_one libEGL_mesa.so
+          copy_one libGLESv1_CM_mesa.so
+          copy_one libGLESv2_mesa.so
+
+          GALLIUM_SO=$(find "$BUILD_DIR/src/gallium/targets/dri" -type f \
+            -name 'libgallium-*.so' -print -quit)
+          if [ -z "$GALLIUM_SO" ]; then
+            echo "::error::Mesa Zink build did not produce libgallium-*.so"
+            exit 1
+          fi
+          install -m 0644 "$GALLIUM_SO" "$OUT_DIR/libgallium_dri.so"
+          patchelf --set-soname libgallium_dri.so "$OUT_DIR/libgallium_dri.so"
+
+          ZINK_DRI=$(find "$BUILD_DIR/src/gallium/targets/dri" -type f \
+            -name 'zink_dri.so' -print -quit)
+          if [ -z "$ZINK_DRI" ]; then
+            echo "::error::Mesa Zink build did not produce zink_dri.so"
+            exit 1
+          fi
+          install -m 0644 "$ZINK_DRI" "$OUT_DIR/zink_dri.so"
+
+          for so in "$OUT_DIR"/*.so; do
+            GALLIUM_NEEDED=$(patchelf --print-needed "$so" |
+              grep -Fx "$(basename "$GALLIUM_SO")" || true)
+            if [ -n "$GALLIUM_NEEDED" ]; then
+              patchelf --replace-needed "$GALLIUM_NEEDED" libgallium_dri.so "$so"
+            fi
+          done
+          for so in "$OUT_DIR"/libEGL_mesa.so "$OUT_DIR"/libGLESv1_CM_mesa.so \
+            "$OUT_DIR"/libGLESv2_mesa.so "$OUT_DIR"/libgallium_dri.so; do
+            patchelf --set-rpath '$ORIGIN' "$so"
+          done
+          patchelf --set-rpath '$ORIGIN/../egl' "$OUT_DIR/zink_dri.so"
+          for so in "$OUT_DIR"/*.so; do
+            readelf -h "$so" | grep -q 'Class:.*ELF64'
+            readelf -h "$so" | grep -q 'Machine:.*AArch64'
+          done
+          ls -lh "$OUT_DIR"
 
       - name: Backport and build mali_kbase_mt6789.ko
         run: |
@@ -101,36 +252,19 @@ jobs:
           cp "$ORIG" mali_kbase_mt6789.ko
           llvm-strings mali_kbase_mt6789.ko | grep -F 'r43p0' >/dev/null
 
-      - name: Fetch and validate Mesa 27 Android userspace
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -e
-          rm -rf mesa27 && mkdir mesa27 mesa27/panfrost mesa27/panvk
-
-          for repo in FristOneRR/FristOneRR-Panvk-Driver JimVulkan/mali-panvk; do
-            url=$(curl -fsSL "https://api.github.com/repos/$repo/releases/latest" |
-              python3 -c 'import json,sys; d=json.load(sys.stdin); print(next((a["browser_download_url"] for a in d["assets"] if a["name"].lower().endswith((".zip",".tar.gz",".tgz"))), ""))')
-            test -n "$url"
-            curl -fL --retry 3 "$url" -o "/tmp/$(basename "$url")"
-            unzip -o "/tmp/$(basename "$url")" -d mesa27/panvk >/dev/null 2>&1 || tar -xzf "/tmp/$(basename "$url")" -C mesa27/panvk
-          done
-
-          find mesa27/panvk -type f -name 'libvulkan_panfrost.so' -exec cp {} mesa27/panvk/ \;
-          test -n "$(find mesa27/panvk -type f -name 'libvulkan_panfrost.so' -print -quit)"
-
-          EGL=$(find mesa27 -type f -name 'libEGL.so' -print -quit)
-          GLES1=$(find mesa27 -type f -name 'libGLESv1_CM.so' -print -quit)
-          GLES2=$(find mesa27 -type f -name 'libGLESv2.so' -print -quit)
-          if [ -z "$EGL" ] || [ -z "$GLES1" ] || [ -z "$GLES2" ]; then
-            echo "::error::The latest available release payloads do not provide Mesa Panfrost libEGL.so/libGLESv1_CM.so/libGLESv2.so"
-            exit 1
-          fi
-
       - name: Build KernelSU module zip
         run: |
-          rm -rf module && mkdir -p module/system/vendor/lib64/hw module/system/vendor/lib64/egl module/vendor/lib
+          rm -rf module && mkdir -p module/system/vendor/lib64/hw \
+            module/system/vendor/lib64/egl module/system/vendor/lib64/dri module/vendor/lib
           cp mali_kbase_mt6789.ko module/mali_kbase_mt6789.ko
+          install -m 0644 mesa-userspace/panvk/libvulkan_panfrost.so \
+            module/system/vendor/lib64/hw/vulkan.mali.so
+          install -m 0644 mesa-userspace/zink/libEGL_mesa.so \
+            mesa-userspace/zink/libGLESv1_CM_mesa.so \
+            mesa-userspace/zink/libGLESv2_mesa.so \
+            mesa-userspace/zink/libgallium_dri.so module/system/vendor/lib64/egl/
+          install -m 0644 mesa-userspace/zink/zink_dri.so \
+            module/system/vendor/lib64/dri/zink_dri.so
 
           cat > module/module.prop <<'EOF'
           id=yozora_advan_x1_gpu_test
@@ -145,10 +279,17 @@ jobs:
           #!/system/bin/sh
           MODDIR=${0%/*}
           mkdir -p /vendor_dlkm/lib/modules
-          mount -t ext4 -o bind,context=u:object_r:vendor_file:s0 \
+          touch /vendor_dlkm/lib/modules/mali_kbase_mt6789.ko
+          mount --bind \
             "$MODDIR/mali_kbase_mt6789.ko" \
             /vendor_dlkm/lib/modules/mali_kbase_mt6789.ko
           chmod 0644 "$MODDIR/mali_kbase_mt6789.ko"
+          chcon u:object_r:vendor_file:s0 \
+            /vendor_dlkm/lib/modules/mali_kbase_mt6789.ko
+          chcon u:object_r:same_process_hal_file:s0 \
+            "$MODDIR"/system/vendor/lib64/hw/vulkan.mali.so \
+            "$MODDIR"/system/vendor/lib64/egl/*.so \
+            "$MODDIR"/system/vendor/lib64/dri/*.so
           EOF
 
           cat > module/service.sh <<'EOF'
@@ -162,23 +303,21 @@ jobs:
           cat > module/system.prop <<'EOF'
           ro.hardware.vulkan=mali
           ro.hardware.egl=mesa
+          MESA_LOADER_DRIVER_OVERRIDE=zink
+          MESA_DRIVERS_PATH=/system/vendor/lib64/dri
           MESA_GLES_VERSION_OVERRIDE=3.2
           MESA_SHADER_CACHE_MAX_SIZE=2G
           PAN_MESA_DEBUG=gofaster
           EOF
 
-          EGL=$(find mesa27/panfrost -type f -name 'libEGL.so' -print -quit)
-          GLES1=$(find mesa27/panfrost -type f -name 'libGLESv1_CM.so' -print -quit)
-          GLES2=$(find mesa27/panfrost -type f -name 'libGLESv2.so' -print -quit)
-          test -n "$EGL" && test -n "$GLES1" && test -n "$GLES2"
-          cp "$EGL" module/system/vendor/lib64/egl/libEGL.so
-          cp "$GLES1" module/system/vendor/lib64/egl/libGLESv1_CM.so
-          cp "$GLES2" module/system/vendor/lib64/egl/libGLESv2.so
-          cp "$(find mesa27/panvk -type f -name 'libvulkan_panfrost.so' -print -quit)" \
-            module/system/vendor/lib64/hw/vulkan.mali.so
           chmod 0644 module/system/vendor/lib64/hw/vulkan.mali.so \
             module/system/vendor/lib64/egl/*.so
           chmod 0755 module/post-fs-data.sh module/service.sh
+          test -s module/system/vendor/lib64/egl/libEGL_mesa.so
+          test -s module/system/vendor/lib64/egl/libGLESv1_CM_mesa.so
+          test -s module/system/vendor/lib64/egl/libGLESv2_mesa.so
+          test -s module/system/vendor/lib64/egl/libgallium_dri.so
+          test -s module/system/vendor/lib64/dri/zink_dri.so
 
           zip -r9 KSU_AdvanX1_5.10.276_r43p0_Mesa27.zip module
 
@@ -188,5 +327,7 @@ jobs:
           path: |
             KSU_AdvanX1_5.10.276_r43p0_Mesa27.zip
             mali_kbase_mt6789.ko
+            mesa-userspace/panvk/libvulkan_panfrost.so
+            mesa-userspace/zink/*.so
             Module.symvers
             vermagic.txt
