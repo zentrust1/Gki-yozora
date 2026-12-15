@@ -6,9 +6,9 @@ on:
       branch:
         description: "Branch kernel/GKI"
         default: "advan-x1-gpu-test"
-      mali_ver:
-        description: "Versi Mali di mali_valhall (r43p0, r38p1, dst)"
-        default: "r43p0"
+      mali_path:
+        description: "Path source Mali di gpu/gpu_mali (mali_avalon/mali-r54p1, mali_avalon/mali-r49p1, mali_valhall/mali-r43p0)"
+        default: "mali_avalon/mali-r54p1"
 
 permissions:
   contents: read
@@ -55,8 +55,7 @@ jobs:
 
       - name: Backport dan build modul (semua error dikumpulkan)
         run: |
-          VER="${{ inputs.mali_ver }}"
-          ROOT=/tmp/mtk-transsion/gpu/gpu_mali/mali_valhall/mali-$VER
+          ROOT=/tmp/mtk-transsion/gpu/gpu_mali/${{ inputs.mali_path }}
           SRC=$ROOT/drivers/gpu/arm/midgard
           test -d "$SRC"
           python3 scripts/backport_mali_r43p0.py "$SRC"
@@ -72,9 +71,10 @@ jobs:
             DEVICE_MODULES_PATH=/tmp/kernel-xiaomi-mt6789 modules 2>&1 | tee mali-build.log
           RC=${PIPESTATUS[0]}
           echo "== ringkasan error (unik) =="
-          grep -E "error:|fatal error:|undefined|No such file" mali-build.log | sed 's#/tmp/mtk-transsion/gpu/gpu_mali/mali_valhall/##' | sort | uniq -c | sort -rn | head -60
-          find "$SRC" -name '*.ko' -print
+          grep -E "error:|fatal error:|undefined|No such file" mali-build.log | sed 's#/tmp/mtk-transsion/gpu/gpu_mali/##' | sort | uniq -c | sort -rn | head -60
+          find "$SRC" -name '*.ko' -print | tee ko-list.txt
           echo "rc=$RC"
+          if [ ! -s ko-list.txt ]; then echo "::error::Tidak ada .ko yang dihasilkan"; exit 1; fi
           exit $RC
 
       - name: Simpan log
