@@ -389,6 +389,8 @@ jobs:
             CROSS_COMPILE_COMPAT=arm-linux-gnueabi- O=out"
           sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
           make $MAKE_ARGS ${DEFCONFIG}
+          grep -qx 'CONFIG_MODULES=y' out/.config
+          grep -qx 'CONFIG_MODVERSIONS=y' out/.config
           if [ "${{ inputs.bbrv3 }}" = "true" ]; then
             grep -qx 'CONFIG_TCP_CONG_BBR3=y' out/.config
             grep -qx 'CONFIG_DEFAULT_BBR3=y' out/.config
@@ -416,7 +418,21 @@ jobs:
             }
           fi
           make $MAKE_ARGS -j"$(nproc)" Image
+          make $MAKE_ARGS -j"$(nproc)" modules
+          test -s out/Module.symvers
           ls -lh out/arch/arm64/boot/Image
+
+      - name: Simpan data ABI kernel
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-abi-${{ env.KVER }}-${{ github.run_number }}
+          path: |
+            kernel/out/Module.symvers
+            kernel/out/.config
+            kernel/out/include/config/kernel.release
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 30
 
       - name: Bungkus dengan AnyKernel3
         run: |
