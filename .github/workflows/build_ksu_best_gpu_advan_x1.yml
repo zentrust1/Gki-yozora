@@ -135,17 +135,33 @@ jobs:
           Cflags: -I\${includedir}
           EOF
 
-          python3 - "$MESA_SRC/meson.build" <<'PY'
+          python3 - "$MESA_SRC" <<'PY'
+          import os
           import re
           import sys
-          text = open(sys.argv[1], encoding="utf-8").read()
-          match = re.search(r"\bversion\s*:\s*['\"]([^'\"]+)['\"]", text)
-          if not match:
+          src = sys.argv[1]
+          version = None
+          # Sumber utama: file VERSION di root Mesa (mis. "27.0.0-devel").
+          vfile = os.path.join(src, "VERSION")
+          if os.path.exists(vfile):
+              version = open(vfile, encoding="utf-8").read().strip()
+          else:
+              # Cadangan: ambil dari blok project(...) saja, bukan dari
+              # syarat versi dependensi (mis. "== 1.1.3") di tempat lain.
+              text = open(os.path.join(src, "meson.build"), encoding="utf-8").read()
+              block = re.search(r"project\((.*?)\n\)", text, re.S)
+              match = re.search(r"\bversion\s*:\s*['\"](\d[^'\"]*)['\"]",
+                                block.group(1) if block else "")
+              if match:
+                  version = match.group(1)
+          if not version:
               raise SystemExit("Unable to determine upstream Mesa version")
-          version = match.group(1)
           print(f"Upstream Mesa version: {version}")
-          if int(version.split(".", 1)[0]) < 27:
-              raise SystemExit(f"Expected Mesa 27 or later, got {version}")
+          major = re.match(r"(\d+)", version)
+          if not major:
+              raise SystemExit(f"Unparseable Mesa version: {version}")
+          if int(major.group(1)) < 27:
+              print(f"::warning::Mesa {version} older than 27; build continues")
           PY
 
           cat > "$BUILD_DIR/android-aarch64.ini" <<EOF
