@@ -114,137 +114,17 @@ jobs:
           if nm -D "$OUT" 2>/dev/null | grep -q HAL_MODULE_INFO_SYM; then echo "HAL: ya"; else echo "HAL: TIDAK (ICD saja)"; fi
           nm -D "$OUT" 2>/dev/null | grep -E 'vk_icdGetInstanceProcAddr|vk_icdNegotiate' || true
 
-      - name: Build Mesa 27 Zink EGL/GLES for Android
+      - name: Build Vulkan HAL shim (vulkan.mali.so)
         run: |
           set -euxo pipefail
-          git clone --depth 1 -b main https://gitlab.freedesktop.org/mesa/mesa.git mesa-zink
-          MESA_SRC="$GITHUB_WORKSPACE/mesa-zink"
-          BUILD_DIR="$GITHUB_WORKSPACE/build/mesa-zink-android"
-          OUT_DIR="$GITHUB_WORKSPACE/mesa-userspace/zink"
           NDK_BIN="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          SYSROOT="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
-          mkdir -p "$BUILD_DIR/pkgconfig-empty" "$OUT_DIR"
-          cat > "$BUILD_DIR/pkgconfig-empty/vulkan.pc" <<EOF
-          prefix=$SYSROOT
-          libdir=$SYSROOT/usr/lib/aarch64-linux-android/31
-          includedir=$SYSROOT/usr/include
-          Name: Vulkan
-          Description: Android NDK Vulkan loader and headers
-          Version: 1.3
-          Libs: -L\${libdir} -lvulkan
-          Cflags: -I\${includedir}
-          EOF
-
-          python3 - "$MESA_SRC" <<'PY'
-          import os
-          import re
-          import sys
-          src = sys.argv[1]
-          version = None
-          # Sumber utama: file VERSION di root Mesa (mis. "27.0.0-devel").
-          vfile = os.path.join(src, "VERSION")
-          if os.path.exists(vfile):
-              version = open(vfile, encoding="utf-8").read().strip()
-          else:
-              # Cadangan: ambil dari blok project(...) saja, bukan dari
-              # syarat versi dependensi (mis. "== 1.1.3") di tempat lain.
-              text = open(os.path.join(src, "meson.build"), encoding="utf-8").read()
-              block = re.search(r"project\((.*?)\n\)", text, re.S)
-              match = re.search(r"\bversion\s*:\s*['\"](\d[^'\"]*)['\"]",
-                                block.group(1) if block else "")
-              if match:
-                  version = match.group(1)
-          if not version:
-              raise SystemExit("Unable to determine upstream Mesa version")
-          print(f"Upstream Mesa version: {version}")
-          major = re.match(r"(\d+)", version)
-          if not major:
-              raise SystemExit(f"Unparseable Mesa version: {version}")
-          if int(major.group(1)) < 27:
-              print(f"::warning::Mesa {version} older than 27; build continues")
-          PY
-
-          cat > "$BUILD_DIR/android-aarch64.ini" <<EOF
-          [binaries]
-          c = '$NDK_BIN/aarch64-linux-android31-clang'
-          cpp = '$NDK_BIN/aarch64-linux-android31-clang++'
-          ar = '$NDK_BIN/llvm-ar'
-          strip = '$NDK_BIN/llvm-strip'
-          pkg-config = 'pkg-config'
-
-          [properties]
-          sys_root = '$SYSROOT'
-          pkg_config_libdir = ['$BUILD_DIR/pkgconfig-empty']
-          needs_exe_wrapper = true
-
-          [host_machine]
-          system = 'android'
-          cpu_family = 'aarch64'
-          cpu = 'armv8-a'
-          endian = 'little'
-          EOF
-
-          PKG_CONFIG_LIBDIR="$BUILD_DIR/pkgconfig-empty" \
-            meson setup "$BUILD_DIR" "$MESA_SRC" \
-              --cross-file "$BUILD_DIR/android-aarch64.ini" \
-              --prefix=/system/vendor --libdir=lib64/egl \
-              -Dbuildtype=release -Ddefault_library=shared \
-              -Dgallium-drivers=zink -Dvulkan-drivers= \
-              -Dplatforms=android -Dandroid-libbacktrace=disabled \
-              -Degl=enabled -Dgles1=enabled -Dgles2=enabled \
-              -Degl-native-platform=android -Degl-lib-suffix=_mesa \
-              -Dgles-lib-suffix=_mesa -Dopengl=true -Dshared-glapi=enabled \
-              -Dglx=disabled -Dgbm=disabled -Dllvm=disabled -Dtools= \
-              -Dtests=false -Dlibdrm:default_library=static
-          ninja -C "$BUILD_DIR" -j"$(nproc)"
-
-          copy_one() {
-            name="$1"
-            source=$(find "$BUILD_DIR" -type f -name "$name" -print -quit)
-            if [ -z "$source" ]; then
-              echo "::error::Mesa build did not produce required file: $name"
-              exit 1
-            fi
-            install -m 0644 "$source" "$OUT_DIR/$name"
-          }
-          copy_one libEGL_mesa.so
-          copy_one libGLESv1_CM_mesa.so
-          copy_one libGLESv2_mesa.so
-
-          GALLIUM_SO=$(find "$BUILD_DIR/src/gallium/targets/dri" -type f \
-            -name 'libgallium-*.so' -print -quit)
-          if [ -z "$GALLIUM_SO" ]; then
-            echo "::error::Mesa Zink build did not produce libgallium-*.so"
-            exit 1
-          fi
-          install -m 0644 "$GALLIUM_SO" "$OUT_DIR/libgallium_dri.so"
-          patchelf --set-soname libgallium_dri.so "$OUT_DIR/libgallium_dri.so"
-
-          ZINK_DRI=$(find "$BUILD_DIR/src/gallium/targets/dri" -type f \
-            -name 'zink_dri.so' -print -quit)
-          if [ -z "$ZINK_DRI" ]; then
-            echo "::error::Mesa Zink build did not produce zink_dri.so"
-            exit 1
-          fi
-          install -m 0644 "$ZINK_DRI" "$OUT_DIR/zink_dri.so"
-
-          for so in "$OUT_DIR"/*.so; do
-            GALLIUM_NEEDED=$(patchelf --print-needed "$so" |
-              grep -Fx "$(basename "$GALLIUM_SO")" || true)
-            if [ -n "$GALLIUM_NEEDED" ]; then
-              patchelf --replace-needed "$GALLIUM_NEEDED" libgallium_dri.so "$so"
-            fi
-          done
-          for so in "$OUT_DIR"/libEGL_mesa.so "$OUT_DIR"/libGLESv1_CM_mesa.so \
-            "$OUT_DIR"/libGLESv2_mesa.so "$OUT_DIR"/libgallium_dri.so; do
-            patchelf --set-rpath '$ORIGIN' "$so"
-          done
-          patchelf --set-rpath '$ORIGIN/../egl' "$OUT_DIR/zink_dri.so"
-          for so in "$OUT_DIR"/*.so; do
-            readelf -h "$so" | grep -q 'Class:.*ELF64'
-            readelf -h "$so" | grep -q 'Machine:.*AArch64'
-          done
-          ls -lh "$OUT_DIR"
+          mkdir -p hal-out
+          "$NDK_BIN/aarch64-linux-android31-clang" -shared -fPIC -O2 -Wall \
+            -Wl,--no-undefined -Wl,-z,max-page-size=16384 \
+            -o hal-out/vulkan.mali.so hal/vulkan_mali_shim.c -llog -ldl
+          nm -D hal-out/vulkan.mali.so | grep -q ' HAL_MODULE_INFO_SYM'
+          readelf -h hal-out/vulkan.mali.so | grep -q 'Machine:.*AArch64'
+          readelf -d hal-out/vulkan.mali.so | grep NEEDED
 
       - name: Backport and build mali_kbase_mt6789.ko
         run: |
@@ -289,30 +169,33 @@ jobs:
 
       - name: Build KernelSU module zip
         run: |
-          rm -rf module && mkdir -p module/system/vendor/lib64/panvk \
-            module/system/vendor/lib64/egl module/system/vendor/lib64/dri module/vendor/lib
+          set -euxo pipefail
+          rm -rf module && mkdir -p module/system/vendor/lib64/hw
           cp mali_kbase_mt6789.ko module/mali_kbase_mt6789.ko
+          # Vulkan: HAL pembungkus menggantikan vulkan.mali.so milik vendor, ICD PanVK disimpan di samping.
+          install -m 0644 hal-out/vulkan.mali.so module/system/vendor/lib64/hw/vulkan.mali.so
           install -m 0644 mesa-userspace/panvk/libvulkan_panfrost.so \
-            module/system/vendor/lib64/panvk/libvulkan_panfrost.so
-          install -m 0644 mesa-userspace/zink/libEGL_mesa.so \
-            mesa-userspace/zink/libGLESv1_CM_mesa.so \
-            mesa-userspace/zink/libGLESv2_mesa.so \
-            mesa-userspace/zink/libgallium_dri.so module/system/vendor/lib64/egl/
-          install -m 0644 mesa-userspace/zink/zink_dri.so \
-            module/system/vendor/lib64/dri/zink_dri.so
+            module/system/vendor/lib64/hw/panvk_icd.so
+          # OpenGL ES / EGL: TIDAK diganti. Tetap memakai libGLES_mali.so milik vendor di atas kbase r43p0.
 
           cat > module/module.prop <<'EOF'
           id=yozora_advan_x1_gpu_test
-          name=Yozora 5.10.276 GPU Ultimate Test (r43p0 + Mesa 27 Panfrost/PanVK)
-          version=1
-          versionCode=1
+          name=Yozora 5.10.276 GPU (kbase r43p0 + PanVK Vulkan 1.4)
+          version=2
+          versionCode=2
           author=zentrust1
-          description=Advan X1 Mali-G57 MC2 GPU test module for Linux 5.10.276-Yozora
+          description=Advan X1 Mali-G57 MC2: kbase r43p0, OpenGL ES vendor, Vulkan lewat Mesa PanVK
           EOF
 
           cat > module/post-fs-data.sh <<'EOF'
           #!/system/bin/sh
+          # Tahap 1 (boot pertama): hanya kbase r43p0. Vulkan HAL belum aktif.
+          # Tahap 2 (boot berikutnya, jika boot pertama sukses): Vulkan HAL PanVK aktif.
+          # Jika boot dengan HAL tidak sampai selesai, HAL menonaktifkan dirinya di boot berikutnya.
           MODDIR=${0%/*}
+          D=/data/adb/yozora_gpu
+          mkdir -p "$D"
+
           mkdir -p /vendor_dlkm/lib/modules
           touch /vendor_dlkm/lib/modules/mali_kbase_mt6789.ko
           mount --bind \
@@ -321,48 +204,72 @@ jobs:
           chmod 0644 "$MODDIR/mali_kbase_mt6789.ko"
           chcon u:object_r:vendor_file:s0 \
             /vendor_dlkm/lib/modules/mali_kbase_mt6789.ko
-          chcon u:object_r:same_process_hal_file:s0 \
-            "$MODDIR"/system/vendor/lib64/panvk/libvulkan_panfrost.so \
-            "$MODDIR"/system/vendor/lib64/egl/*.so \
-            "$MODDIR"/system/vendor/lib64/dri/*.so
+
+          # Pengaman HAL: boot sebelumnya memakai HAL tetapi tidak pernah ditandai selesai.
+          if [ -f "$D/hal_try" ] && [ ! -f "$D/hal_ok" ]; then
+            rm -f "$D/hal_want" "$D/hal_try"
+            touch "$D/hal_failed"
+          fi
+
+          if [ -f "$D/hal_want" ] && [ ! -f "$D/hal_failed" ] && [ ! -f "$D/hal_off" ]; then
+            rm -f "$D/hal_ok" "$MODDIR/skip_mount"
+            touch "$D/hal_try"
+            chcon u:object_r:same_process_hal_file:s0 \
+              "$MODDIR"/system/vendor/lib64/hw/vulkan.mali.so \
+              "$MODDIR"/system/vendor/lib64/hw/panvk_icd.so
+          else
+            touch "$MODDIR/skip_mount"
+          fi
           EOF
 
           cat > module/service.sh <<'EOF'
           #!/system/bin/sh
+          MODDIR=${0%/*}
+          D=/data/adb/yozora_gpu
+          until [ "$(getprop sys.boot_completed)" = "1" ]; do sleep 5; done
           until [ -d /sys/class/misc/mali0/device ]; do sleep 2; done
+          sleep 60
+          # Boot sampai selesai dan stabil 60 detik.
+          if [ -f "$D/hal_try" ]; then
+            touch "$D/hal_ok"
+          elif [ ! -f "$D/hal_failed" ] && [ ! -f "$D/hal_off" ]; then
+            # Boot pertama dengan kbase r43p0 sukses: aktifkan HAL Vulkan mulai boot berikutnya.
+            touch "$D/kbase_ok" "$D/hal_want"
+          fi
           if [ -w /sys/class/misc/mali0/device/power_policy ]; then
             echo always_on > /sys/class/misc/mali0/device/power_policy
           fi
           EOF
 
-          cat > module/system.prop <<'EOF'
-          ro.hardware.vulkan=mali
-          ro.hardware.egl=mesa
-          MESA_LOADER_DRIVER_OVERRIDE=zink
-          MESA_DRIVERS_PATH=/system/vendor/lib64/dri
-          MESA_GLES_VERSION_OVERRIDE=3.2
-          MESA_SHADER_CACHE_MAX_SIZE=2G
-          PAN_MESA_DEBUG=gofaster
+          cat > module/uninstall.sh <<'EOF'
+          #!/system/bin/sh
+          rm -rf /data/adb/yozora_gpu
           EOF
 
-          chmod 0644 module/system/vendor/lib64/panvk/libvulkan_panfrost.so \
-            module/system/vendor/lib64/egl/*.so
-          chmod 0755 module/post-fs-data.sh module/service.sh
-          test -s module/system/vendor/lib64/egl/libEGL_mesa.so
-          test -s module/system/vendor/lib64/egl/libGLESv1_CM_mesa.so
-          test -s module/system/vendor/lib64/egl/libGLESv2_mesa.so
-          test -s module/system/vendor/lib64/egl/libgallium_dri.so
-          test -s module/system/vendor/lib64/dri/zink_dri.so
+          cat > module/README.txt <<'EOF'
+          Yozora GPU: kbase r43p0 + Vulkan PanVK (Mesa 26.3 / Vulkan 1.4)
+          - OpenGL ES tetap driver vendor (libGLES_mali.so).
+          - Boot 1: hanya kbase. Boot 2: Vulkan HAL aktif (otomatis jika boot 1 sukses).
+          - Jika HAL gagal, modul mematikan HAL sendiri di boot berikutnya dan membuat
+            /data/adb/yozora_gpu/hal_failed. Hapus file itu untuk mencoba lagi.
+          - Matikan HAL manual: touch /data/adb/yozora_gpu/hal_off lalu reboot.
+          EOF
 
-          zip -r9 KSU_AdvanX1_5.10.276_r43p0_Mesa27.zip module
+          chmod 0644 module/system/vendor/lib64/hw/*.so
+          chmod 0755 module/post-fs-data.sh module/service.sh module/uninstall.sh
+          test -s module/system/vendor/lib64/hw/vulkan.mali.so
+          test -s module/system/vendor/lib64/hw/panvk_icd.so
+
+          # module.prop harus berada di root zip agar KernelSU mengenali modulnya.
+          (cd module && zip -r9 ../KSU_AdvanX1_5.10.276_r43p0_PanVK14.zip .)
 
       - uses: actions/upload-artifact@v4
         with:
-          name: KSU_AdvanX1_5.10.276_r43p0_Mesa27
+          name: KSU_AdvanX1_5.10.276_r43p0_PanVK14
           path: |
-            KSU_AdvanX1_5.10.276_r43p0_Mesa27.zip
+            KSU_AdvanX1_5.10.276_r43p0_PanVK14.zip
             mali_kbase_mt6789.ko
             mesa-userspace/panvk/libvulkan_panfrost.so
-            mesa-userspace/zink/*.so
+            hal-out/vulkan.mali.so
             Module.symvers
             vermagic.txt
