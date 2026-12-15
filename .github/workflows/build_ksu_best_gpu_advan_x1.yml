@@ -25,6 +25,13 @@ jobs:
         with:
           ref: ${{ inputs.branch }}
           fetch-depth: 1
+        # Keep subsequent build steps independent of the kernel/build
+        # directory by anchoring repository-relative paths to GITHUB_WORKSPACE.
+      - name: Verify Vulkan HAL shim source
+        run: |
+          set -euxo pipefail
+          test -f "$GITHUB_WORKSPACE/hal/vulkan_mali_shim.c"
+          ls -l "$GITHUB_WORKSPACE/hal/vulkan_mali_shim.c"
 
       - name: Free disk
         run: |
@@ -119,9 +126,11 @@ jobs:
           set -euxo pipefail
           NDK_BIN="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin"
           mkdir -p hal-out
+          test -f "$GITHUB_WORKSPACE/hal/vulkan_mali_shim.c"
           "$NDK_BIN/aarch64-linux-android31-clang" -shared -fPIC -O2 -Wall \
             -Wl,--no-undefined -Wl,-z,max-page-size=16384 \
-            -o hal-out/vulkan.mali.so hal/vulkan_mali_shim.c -llog -ldl
+            -o "$GITHUB_WORKSPACE/hal-out/vulkan.mali.so" \
+            "$GITHUB_WORKSPACE/hal/vulkan_mali_shim.c" -llog -ldl
           nm -D hal-out/vulkan.mali.so | grep -q ' HAL_MODULE_INFO_SYM'
           readelf -h hal-out/vulkan.mali.so | grep -q 'Machine:.*AArch64'
           readelf -d hal-out/vulkan.mali.so | grep NEEDED
