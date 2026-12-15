@@ -1,0 +1,192 @@
+name: Build Yozora Advan X1 GPU Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    env:
+      ARCH: arm64
+      DEFCONFIG: gki_defconfig
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Free disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison flex libssl-dev libelf-dev cpio zip unzip xz-utils lz4 zstd \
+            python3 git curl dwarves gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
+            clang-15 lld-15 llvm-15
+
+      - name: Apply Yozora Advan X1 fragment
+        run: |
+          cat arch/arm64/configs/yozora_advan_x1.fragment >> arch/arm64/configs/${DEFCONFIG}
+          sed -i '/^CONFIG_LTO_CLANG_FULL=/d' arch/arm64/configs/${DEFCONFIG}
+          make -s kernelversion
+          test "$(make -s kernelversion)" = "5.10.276"
+
+      - name: Configure and prepare exact GKI modules
+        run: |
+          export PATH="/usr/lib/llvm-15/bin:$PATH"
+          export MAKE_ARGS="ARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_COMPAT=arm-linux-gnueabi- O=out"
+          make $MAKE_ARGS ${DEFCONFIG}
+          grep -qx 'CONFIG_CFI_CLANG=y' out/.config
+          grep -qx 'CONFIG_LTO_CLANG_THIN=y' out/.config
+          grep -qx 'CONFIG_MODVERSIONS=y' out/.config
+          make $MAKE_ARGS -j"$(nproc)" modules_prepare
+          make $MAKE_ARGS -j"$(nproc)" Image
+          test -s out/Module.symvers
+          test -f out/include/config/kernel.release
+          cat out/include/config/kernel.release
+          cp out/Module.symvers Module.symvers
+          cp out/include/config/kernel.release vermagic.txt
+
+      - name: Fetch Mali r43p0 and MT6789 vendor source
+        run: |
+          git clone --depth 1 -b lineage-23.2 \
+            https://github.com/mt6789-transsion/android_vendor_mediatek_kernel_modules-6.12.git \
+            /tmp/mtk-transsion
+          git clone --depth 1 -b vic \
+            https://github.com/xiaomi-mt6789-devs/kernel_xiaomi-yunluo.git \
+            /tmp/kernel-xiaomi-mt6789
+
+      - name: Backport and build mali_kbase_mt6789.ko
+        run: |
+          SRC=/tmp/mtk-transsion/gpu/gpu_mali/mali_valhall/mali-r43p0/drivers/gpu/arm/midgard
+          test -d "$SRC"
+          python3 scripts/backport_mali_r43p0.py "$SRC"
+
+          cp -a /tmp/kernel-xiaomi-mt6789/drivers/gpu/mediatek/ged/include/. \
+            /tmp/mtk-transsion/gpu/gpu_mali/mali_valhall/mali-r43p0/drivers/gpu/arm/midgard/include/
+          cp -a /tmp/kernel-xiaomi-mt6789/drivers/gpu/mediatek/gpufreq/. \
+            /tmp/mtk-transsion/gpu/gpu_mali/mali_valhall/mali-r43p0/drivers/gpu/arm/midgard/include/
+
+          export PATH="/usr/lib/llvm-15/bin:$PATH"
+          export ARCH=arm64
+          export CROSS_COMPILE=aarch64-linux-gnu-
+          export LLVM=1
+          export LLVM_IAS=1
+          export CC=clang
+          export LD=ld.lld
+          export MALI_PLATFORM_NAME=devicetree
+          export MTK_PLATFORM=mt6789
+          export MTK_PLATFORM_VERSION=mt6789
+          export DEVICE_MODULES_PATH=/tmp/kernel-xiaomi-mt6789
+          export MODULE_NAME=mali_kbase_mt6789
+
+          make -C "$(pwd)" O="$(pwd)/out" \
+            M="$SRC" \
+            CONFIG_MALI_MIDGARD=m \
+            CONFIG_MALI_DEVFREQ=y \
+            CONFIG_PM_DEVFREQ=y \
+            CONFIG_DEVFREQ_THERMAL=y \
+            CONFIG_MALI_PLATFORM_NAME='"devicetree"' \
+            MTK_PLATFORM=mt6789 MTK_PLATFORM_VERSION=mt6789 \
+            DEVICE_MODULES_PATH=/tmp/kernel-xiaomi-mt6789 \
+            modules
+
+          find "$SRC" -name '*.ko' -print
+          ORIG=$(find "$SRC" -name '*.ko' -print -quit)
+          test -n "$ORIG"
+          cp "$ORIG" mali_kbase_mt6789.ko
+          llvm-strings mali_kbase_mt6789.ko | grep -F 'r43p0' >/dev/null
+
+      - name: Fetch and validate Mesa 27 Android userspace
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          rm -rf mesa27 && mkdir mesa27 mesa27/panfrost mesa27/panvk
+
+          for repo in FristOneRR/FristOneRR-Panvk-Driver JimVulkan/mali-panvk; do
+            url=$(curl -fsSL "https://api.github.com/repos/$repo/releases/latest" |
+              python3 -c 'import json,sys; d=json.load(sys.stdin); print(next((a["browser_download_url"] for a in d["assets"] if a["name"].lower().endswith((".zip",".tar.gz",".tgz"))), ""))')
+            test -n "$url"
+            curl -fL --retry 3 "$url" -o "/tmp/$(basename "$url")"
+            unzip -o "/tmp/$(basename "$url")" -d mesa27/panvk >/dev/null 2>&1 || tar -xzf "/tmp/$(basename "$url")" -C mesa27/panvk
+          done
+
+          find mesa27/panvk -type f -name 'libvulkan_panfrost.so' -exec cp {} mesa27/panvk/ \;
+          test -n "$(find mesa27/panvk -type f -name 'libvulkan_panfrost.so' -print -quit)"
+
+          EGL=$(find mesa27 -type f -name 'libEGL.so' -print -quit)
+          GLES1=$(find mesa27 -type f -name 'libGLESv1_CM.so' -print -quit)
+          GLES2=$(find mesa27 -type f -name 'libGLESv2.so' -print -quit)
+          if [ -z "$EGL" ] || [ -z "$GLES1" ] || [ -z "$GLES2" ]; then
+            echo "::error::The latest available release payloads do not provide Mesa Panfrost libEGL.so/libGLESv1_CM.so/libGLESv2.so"
+            exit 1
+          fi
+
+      - name: Build KernelSU module zip
+        run: |
+          rm -rf module && mkdir -p module/system/vendor/lib64/hw module/system/vendor/lib64/egl module/vendor/lib
+          cp mali_kbase_mt6789.ko module/mali_kbase_mt6789.ko
+
+          cat > module/module.prop <<'EOF'
+          id=yozora_advan_x1_gpu_test
+          name=Yozora 5.10.276 GPU Ultimate Test (r43p0 + Mesa 27 Panfrost/PanVK)
+          version=1
+          versionCode=1
+          author=zentrust1
+          description=Advan X1 Mali-G57 MC2 GPU test module for Linux 5.10.276-Yozora
+          EOF
+
+          cat > module/post-fs-data.sh <<'EOF'
+          #!/system/bin/sh
+          MODDIR=${0%/*}
+          mkdir -p /vendor_dlkm/lib/modules
+          mount -t ext4 -o bind,context=u:object_r:vendor_file:s0 \
+            "$MODDIR/mali_kbase_mt6789.ko" \
+            /vendor_dlkm/lib/modules/mali_kbase_mt6789.ko
+          chmod 0644 "$MODDIR/mali_kbase_mt6789.ko"
+          EOF
+
+          cat > module/service.sh <<'EOF'
+          #!/system/bin/sh
+          until [ -d /sys/class/misc/mali0/device ]; do sleep 2; done
+          if [ -w /sys/class/misc/mali0/device/power_policy ]; then
+            echo always_on > /sys/class/misc/mali0/device/power_policy
+          fi
+          EOF
+
+          cat > module/system.prop <<'EOF'
+          ro.hardware.vulkan=mali
+          ro.hardware.egl=mesa
+          MESA_GLES_VERSION_OVERRIDE=3.2
+          MESA_SHADER_CACHE_MAX_SIZE=2G
+          PAN_MESA_DEBUG=gofaster
+          EOF
+
+          EGL=$(find mesa27/panfrost -type f -name 'libEGL.so' -print -quit)
+          GLES1=$(find mesa27/panfrost -type f -name 'libGLESv1_CM.so' -print -quit)
+          GLES2=$(find mesa27/panfrost -type f -name 'libGLESv2.so' -print -quit)
+          test -n "$EGL" && test -n "$GLES1" && test -n "$GLES2"
+          cp "$EGL" module/system/vendor/lib64/egl/libEGL.so
+          cp "$GLES1" module/system/vendor/lib64/egl/libGLESv1_CM.so
+          cp "$GLES2" module/system/vendor/lib64/egl/libGLESv2.so
+          cp "$(find mesa27/panvk -type f -name 'libvulkan_panfrost.so' -print -quit)" \
+            module/system/vendor/lib64/hw/vulkan.mali.so
+          chmod 0644 module/system/vendor/lib64/hw/vulkan.mali.so \
+            module/system/vendor/lib64/egl/*.so
+          chmod 0755 module/post-fs-data.sh module/service.sh
+
+          zip -r9 KSU_AdvanX1_5.10.276_r43p0_Mesa27.zip module
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: KSU_AdvanX1_5.10.276_r43p0_Mesa27
+          path: |
+            KSU_AdvanX1_5.10.276_r43p0_Mesa27.zip
+            mali_kbase_mt6789.ko
+            Module.symvers
+            vermagic.txt
